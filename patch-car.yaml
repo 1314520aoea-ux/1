@@ -1,0 +1,99 @@
+name: patch-car
+on:
+  workflow_dispatch:
+jobs:
+  patch:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile new AppIcon catalog
+        run: |
+          ls -la
+          mkdir -p tmp/Assets.xcassets/AppIcon.appiconset new patched
+          cp dark_1024.png tmp/Assets.xcassets/AppIcon.appiconset/AppIcon_1024.png
+          cp dark_1024.png tmp/Assets.xcassets/AppIcon.appiconset/AppIcon_1024_dark.png
+          cp dark_1024.png tmp/Assets.xcassets/AppIcon.appiconset/AppIcon_1024_tinted.png
+          cat > tmp/Assets.xcassets/AppIcon.appiconset/Contents.json <<'EOF'
+          {
+            "images": [
+              {"filename": "AppIcon_1024.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"},
+              {"appearances": [{"appearance": "luminosity", "value": "dark"}], "filename": "AppIcon_1024_dark.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"},
+              {"appearances": [{"appearance": "luminosity", "value": "tinted"}], "filename": "AppIcon_1024_tinted.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"}
+            ],
+            "info": {"author": "xcode", "version": 1}
+          }
+          EOF
+          echo '{"info":{"author":"xcode","version":1}}' > tmp/Assets.xcassets/Contents.json
+          xcrun actool tmp/Assets.xcassets --compile new --platform iphoneos --minimum-deployment-target 16.0 --target-device iphone --app-icon AppIcon --output-partial-info-plist tmp/partial.plist
+          ls -la new
+          xcrun assetutil -I new/Assets.car | python3 -c "
+          import json,sys
+          for x in json.load(sys.stdin):
+              if 'AppIcon' in str(x.get('Name','')): print(json.dumps(x,ensure_ascii=False))
+          "
+
+      - name: Transplant dark rendition
+        run: |
+          cat > patch_car.py <<'EOF'
+          import struct, sys
+          ORIG, NEW, OUT = 'Assets.car', 'new/Assets.car', 'patched/Assets.car'
+
+          def load(path):
+              data = bytearray(open(path, 'rb').read())
+              assert data[:8] == b'BOMStore', 'not a BOM file: ' + path
+              ver, nblocks, idx_off, idx_len, vars_off, vars_len = struct.unpack('>6I', data[8:32])
+              count = struct.unpack('>I', data[idx_off:idx_off + 4])[0]
+              entries = [struct.unpack('>2I', data[idx_off + 4 + 8 * i: idx_off + 12 + 8 * i]) for i in range(count)]
+              return data, idx_off, entries
+
+          def find(data, entries, words):
+              res = []
+              for i, (off, ln) in enumerate(entries):
+                  if ln < 200 or off == 0 or off + ln > len(data):
+                      continue
+                  if bytes(data[off:off + 4]) != b'ISTC':
+                      continue
+                  name = bytes(data[off + 40:off + 168]).split(b'\0')[0].decode('latin1')
+                  if all(w in name.lower() for w in words):
+                      res.append((i, name, off, ln))
+              return res
+
+          od, idx_off, oe = load(ORIG)
+          nd, _, ne = load(NEW)
+          o = find(od, oe, ['appicon', 'dark'])
+          n = find(nd, ne, ['appicon', 'dark'])
+          print('orig candidates:', [(x[0], x[1], x[3]) for x in o])
+          print('new candidates:', [(x[0], x[1], x[3]) for x in n])
+          if len(o) != 1 or len(n) != 1:
+              print('ERROR: expected exactly one dark rendition in each car')
+              print('all ISTC names in new car:', [x[1] for x in find(nd, ne, [''])][:20])
+              sys.exit(1)
+          blob = bytes(nd[n[0][2]:n[0][2] + n[0][3]])
+          od += b'\0' * ((-len(od)) % 4)
+          new_off = len(od)
+          od += blob
+          struct.pack_into('>2I', od, idx_off + 4 + 8 * o[0][0], new_off, len(blob))
+          open(OUT, 'wb').write(od)
+          print('patched ok, new size', len(od))
+          EOF
+          python3 patch_car.py
+
+      - name: Verify
+        run: |
+          xcrun assetutil -I Assets.car > before.json
+          xcrun assetutil -I patched/Assets.car > after.json
+          python3 -c "
+          import json
+          b=json.load(open('before.json')); a=json.load(open('after.json'))
+          print('total before/after', len(b), len(a))
+          for x in a:
+              if 'AppIcon' in str(x.get('Name','')): print(json.dumps(x,ensure_ascii=False))
+          "
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patched-car
+          path: |
+            patched/Assets.car
+            after.json
