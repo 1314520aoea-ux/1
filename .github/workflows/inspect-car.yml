@@ -1,0 +1,19 @@
+name: inspect-car
+on:
+  workflow_dispatch:
+jobs:
+  inspect:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dump icon info
+        run: |
+          xcrun assetutil -I Assets.car > info.json
+          python3 -c "
+          import json
+          d=json.load(open('info.json'))
+          print('total', len(d))
+          for x in d:
+              if any(k in str(x.get('Name','')) for k in ('AppIcon','DisplayIcon','DefaultAppIcon')):
+                  print(json.dumps(x,ensure_ascii=False))
+          "
