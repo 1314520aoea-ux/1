@@ -11,9 +11,14 @@ jobs:
         run: |
           ls -la
           mkdir -p tmp/Assets.xcassets/AppIcon.appiconset new patched
-          cp dark_1024.png tmp/Assets.xcassets/AppIcon.appiconset/AppIcon_1024.png
-          cp dark_1024.png tmp/Assets.xcassets/AppIcon.appiconset/AppIcon_1024_dark.png
-          cp dark_1024.png tmp/Assets.xcassets/AppIcon.appiconset/AppIcon_1024_tinted.png
+          sips -g pixelWidth -g pixelHeight -g hasAlpha dark_1024.png
+          sips -z 1024 1024 dark_1024.png --out tmp/step1.png
+          sips -s format jpeg -s formatOptions 100 tmp/step1.png --out tmp/step2.jpg
+          sips -s format png tmp/step2.jpg --out tmp/dark_flat.png
+          sips -g pixelWidth -g pixelHeight -g hasAlpha tmp/dark_flat.png
+          cp tmp/dark_flat.png tmp/Assets.xcassets/AppIcon.appiconset/AppIcon_1024.png
+          cp tmp/dark_flat.png tmp/Assets.xcassets/AppIcon.appiconset/AppIcon_1024_dark.png
+          cp tmp/dark_flat.png tmp/Assets.xcassets/AppIcon.appiconset/AppIcon_1024_tinted.png
           cat > tmp/Assets.xcassets/AppIcon.appiconset/Contents.json <<'EOF'
           {
             "images": [
