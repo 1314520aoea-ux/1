@@ -6,12 +6,13 @@
 //
 // 与 QX 版的差异（仅 I/O 层，算法与流程完全一致）：
 //   1. 入口改为 Egern 的 export default async function(ctx)，按 ctx.response / ctx.request / 无请求 自动分流
-//   2. $prefs.valueForKey / setValueForKey → ctx.storage.getJSON / setJSON
-//   3. $notify(a, b, c)                     → ctx.notify({ title, body })
-//   4. $task.fetch                          → ctx.http.post
-//   5. $request / $response                 → ctx.request / ctx.response（Headers 对象，body 需 await text()）
-//   6. 去掉 $done：Egern 返回 undefined 即原样透传请求/响应
-//   7. SM4-CBC / SM3 / 签名 / 存储键名 / 签到流程与原脚本逐行对齐
+// 2. $prefs.valueForKey / setValueForKey → ctx.storage.getJSON / setJSON
+// 3. $notify(a, b, c)                     → ctx.notify({ title, body })
+// 4. $task.fetch                          → ctx.http.post
+// 5. $request / $response                 → ctx.request / ctx.response（Headers 对象，body 需 await text()）
+// 6. 去掉 $done：Egern 返回 undefined 即原样透传请求/响应
+// 7. SM4-CBC / SM3 / 签名 / 存储键名 / 签到流程与原脚本逐行对齐
+// 8. 新增多账号：存储从单条状态升级为 accounts 数组（v2），同一小程序可保存多个登录态，签到逐个账号执行
 //
 // 配套模块：皖小能签到.yaml（http_request 抓 CK、http_response 解析登录响应、schedule 每日签到）
 // ============================================================
@@ -331,6 +332,128 @@ function wxnHeader(headers, name) {
     return "";
 }
 
+// ---------- 多账号存储层 ----------
+// 每个小程序一份存储，键名与原 QX 版一致（wxnm_qx_state_v1 / wxn_qx_state_v1）：
+//   { v: 2, accounts: [ { id, user, ck, ckExp, rt, device, appAuth, appAuthAt, appAuthTtl, ckNotified, updatedAt } ] }
+// id 规则：优先 u:<JWT 或登录响应里的账号标识>，取不到时暂用 t:<token 指纹>，拿到身份后再回填合并
+// 旧版单账号结构（顶层直接是 ck/rt/device）会在首次读取时自动迁移成 accounts[0]
+
+function wxnJwtPayload(jwt) {
+    try {
+        const parts = String(jwt || "").split(".");
+        if (parts.length < 2) return null;
+        let p = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+        while (p.length % 4) p += "=";
+        const obj = JSON.parse(wxnB64Decode(p));
+        return obj && typeof obj === "object" ? obj : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+function wxnJwtIdentity(jwt) {
+    const p = wxnJwtPayload(jwt);
+    if (!p) return "";
+    const keys = ["user_id", "userId", "uid", "user_name", "username", "phone", "mobile", "account", "openid", "sub"];
+    for (let i = 0; i < keys.length; i++) {
+        const v = p[keys[i]];
+        if (v === null || v === undefined || typeof v === "object") continue;
+        const s = String(v).trim();
+        if (!s || s.length > 64) continue;
+        if (keys[i] === "sub" && /^(saber|app|client|admin|web|all)$/i.test(s)) continue;
+        return s;
+    }
+    return "";
+}
+
+function wxnDataIdentity(data) {
+    if (!data || typeof data !== "object") return "";
+    const keys = ["phone", "mobile", "user_name", "username", "userName", "nick_name", "nickName", "openid"];
+    for (let i = 0; i < keys.length; i++) {
+        const v = data[keys[i]];
+        if (v === null || v === undefined || typeof v === "object") continue;
+        const s = String(v).trim();
+        if (s && s.length <= 64) return s;
+    }
+    return "";
+}
+
+function wxnTokenFp(ck) {
+    const s = String(ck || "");
+    if (!s) return "";
+    // 注意：不能只取尾部若干字符，同一账号多次登录签发的 JWT 尾部结构相同，会误判成同一个
+    try { return s.length + "-" + wxnSm3Hex(s).slice(0, 16); }
+    catch (e) { return s.length + "-" + s.slice(0, 24) + s.slice(-8); }
+}
+
+function wxnAccountId(acc) {
+    const ident = wxnJwtIdentity(acc && acc.ck) || (acc && acc.ident) || "";
+    if (ident) return "u:" + ident;
+    if (acc && acc.user) return "u:" + acc.user;
+    return "t:" + wxnTokenFp((acc && (acc.ck || acc.rt)) || "");
+}
+
+function wxnAccountLabel(acc, index) {
+    if (acc && acc.user) return String(acc.user);
+    if (acc && acc.id && /^u:/.test(acc.id)) return acc.id.slice(2);
+    return "账号" + ((index || 0) + 1);
+}
+
+// 账号对象通过不可枚举的 __root 指回容器，这样原有 wxnSave(ctx, p, state) 写法不用改
+function wxnBind(container, acc) {
+    try {
+        Object.defineProperty(acc, "__root", { value: container, enumerable: false, writable: true, configurable: true });
+    } catch (e) {}
+    return acc;
+}
+
+function wxnNewAccount(container, fields) {
+    const acc = fields || {};
+    if (!acc.device) acc.device = WXN_DEVICE_DEFAULT;
+    if (!acc.id) acc.id = wxnAccountId(acc);
+    acc.updatedAt = Date.now();
+    container.accounts.push(acc);
+    return wxnBind(container, acc);
+}
+
+function wxnFindAccount(container, fn) {
+    for (let i = 0; i < container.accounts.length; i++) {
+        if (fn(container.accounts[i], i)) return container.accounts[i];
+    }
+    return null;
+}
+
+// 合并两个账号：保留较新的一条，缺失字段用另一条补齐
+function wxnMergeAccounts(container, a, b) {
+    const primary = (Number(b.updatedAt) || 0) > (Number(a.updatedAt) || 0) ? b : a;
+    const secondary = primary === a ? b : a;
+    const keys = ["user", "ck", "ckExp", "rt", "device", "appAuth", "appAuthAt", "appAuthTtl", "ckNotified"];
+    for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const pv = primary[k];
+        const sv = secondary[k];
+        if ((pv === undefined || pv === null || pv === "") && sv !== undefined && sv !== null && sv !== "") primary[k] = sv;
+    }
+    if (!primary.id || /^t:/.test(primary.id)) {
+        if (secondary.id && !/^t:/.test(secondary.id)) primary.id = secondary.id;
+    }
+    const idx = container.accounts.indexOf(secondary);
+    if (idx >= 0) container.accounts.splice(idx, 1);
+    return wxnBind(container, primary);
+}
+
+// 拿到账号标识后回填 id；若已有同标识账号则合并
+function wxnReindex(container, acc) {
+    const ident = wxnJwtIdentity(acc.ck) || acc.ident || acc.user || "";
+    if (!ident) return acc;
+    const want = "u:" + ident;
+    if (acc.id === want) return acc;
+    const other = wxnFindAccount(container, a => a !== acc && a.id === want);
+    if (other) return wxnMergeAccounts(container, other, acc);
+    acc.id = want;
+    return acc;
+}
+
 function wxnLoad(ctx, profile) {
     const p = profile || WXN_PROFILES.whchd;
     let state = null;
@@ -342,17 +465,50 @@ function wxnLoad(ctx, profile) {
         } catch (e2) { state = null; }
     }
     if (!state || typeof state !== "object") state = {};
-    if (!state.device) state.device = WXN_DEVICE_DEFAULT;
+    let migrated = false;
+    if (!Array.isArray(state.accounts)) {
+        const legacy = {};
+        const keys = ["user", "ck", "ckExp", "rt", "device", "appAuth", "appAuthAt", "appAuthTtl", "ckNotified"];
+        for (let i = 0; i < keys.length; i++) {
+            if (state[keys[i]] !== undefined && state[keys[i]] !== null && state[keys[i]] !== "") legacy[keys[i]] = state[keys[i]];
+        }
+        state = { v: 2, accounts: (legacy.ck || legacy.rt) ? [legacy] : [] };
+        migrated = !!(legacy.ck || legacy.rt);
+    }
+    state.v = 2;
+    for (let i = 0; i < state.accounts.length; i++) {
+        const acc = state.accounts[i];
+        if (!acc || typeof acc !== "object") { state.accounts.splice(i, 1); i--; continue; }
+        if (!acc.device) acc.device = WXN_DEVICE_DEFAULT;
+        if (!acc.id) acc.id = wxnAccountId(acc);
+        wxnBind(state, acc);
+    }
+    if (migrated) {
+        // 旧结构就地写回新结构，避免每次读取都重新迁移
+        try { ctx.storage.setJSON(p.store, state); } catch (e) {}
+    }
     return state;
 }
 
-function wxnSave(ctx, profile, state) {
+function wxnSave(ctx, profile, obj) {
     const p = profile || WXN_PROFILES.whchd;
-    state.updatedAt = Date.now();
+    const container = (obj && obj.__root) || obj;
+    if (obj && obj !== container) obj.updatedAt = Date.now();
+    container.updatedAt = Date.now();
+    // 清理：无登录态的条目丢弃、同一 token 只留一条、最多保留 12 个账号
+    const seen = {};
+    for (let i = 0; i < container.accounts.length; i++) {
+        const acc = container.accounts[i];
+        if (!acc.ck && !acc.rt) { container.accounts.splice(i, 1); i--; continue; }
+        const fp = acc.ck ? wxnTokenFp(acc.ck) : "rt:" + wxnTokenFp(acc.rt);
+        if (seen[fp]) { container.accounts.splice(i, 1); i--; continue; }
+        seen[fp] = true;
+    }
+    if (container.accounts.length > 12) container.accounts = container.accounts.slice(-12);
     try {
-        ctx.storage.setJSON(p.store, state);
+        ctx.storage.setJSON(p.store, container);
     } catch (e) {
-        try { ctx.storage.set(p.store, JSON.stringify(state)); } catch (e2) {}
+        try { ctx.storage.set(p.store, JSON.stringify(container)); } catch (e2) {}
     }
 }
 
@@ -374,15 +530,17 @@ function wxnDetectProfile(url, headers) {
     return wxnProfileByUrl(url) || wxnProfileByReferer(headers);
 }
 
-function wxnNotify(ctx, profile, title, body) {
+function wxnNotify(ctx, profile, title, body, label) {
     const name = (profile && profile.name) || "皖小能";
+    const head = label ? name + " · " + label + " · " + title : name + " · " + title;
     try {
-        ctx.notify({ title: name + " · " + title, body: body || "" });
+        ctx.notify({ title: head, body: body || "" });
     } catch (e) {}
 }
 
-function wxnLog(profile, msg) {
-    const line = "[" + ((profile && profile.name) || "皖小能") + "] " + msg;
+function wxnLog(profile, msg, label) {
+    const name = ((profile && profile.name) || "皖小能") + (label ? " · " + label : "");
+    const line = "[" + name + "] " + msg;
     try { if (typeof console !== "undefined" && console.log) console.log(line); } catch (e) {}
 }
 
@@ -434,6 +592,11 @@ function wxnApplyAuthData(state, data) {
     const user = data.nick_name || data.user_name || data.phone;
     if (user && state.user !== String(user)) {
         state.user = String(user);
+        changed = true;
+    }
+    const ident = wxnDataIdentity(data);
+    if (ident && state.ident !== ident) {
+        state.ident = ident;
         changed = true;
     }
     return changed;
@@ -553,6 +716,7 @@ async function wxnRefresh(ctx, state, profile) {
     if (!wxnApiOk(res) || !res.inner.data || !res.inner.data.access_token) throw new Error(wxnErrMsg(res));
     wxnApplyAuthData(state, res.inner.data);
     state.ckNotified = true;
+    if (state.__root) wxnReindex(state.__root, state);
     wxnSave(ctx, p, state);
     wxnLog(p, "CK 刷新成功（静默）");
     return true;
@@ -569,47 +733,46 @@ async function wxnApiAuth(ctx, state, profile, routePath, params) {
     return res;
 }
 
-async function wxnTaskProfile(ctx, profile) {
+async function wxnTaskProfile(ctx, profile, state, label) {
     const p = profile;
-    wxnLog(p, "开始每日签到");
-    const state = wxnLoad(ctx, p);
+    wxnLog(p, "开始每日签到", label);
     if (!state.ck && !state.rt) {
-        wxnLog(p, "未找到登录态");
-        wxnNotify(ctx, p, "未获取登录态", "请打开「" + p.name + "」小程序一次，登录后会自动保存 CK");
+        wxnLog(p, "未找到登录态", label);
+        wxnNotify(ctx, p, "未获取登录态", "请打开「" + p.name + "」小程序一次，登录后会自动保存 CK", label);
         return;
     }
     if (p.needsAppAuth) {
         try { await wxnEnsureAppAuth(ctx, state, p); }
-        catch (e) { wxnLog(p, "appAuth 失败，继续尝试：" + wxnError(e)); }
+        catch (e) { wxnLog(p, "appAuth 失败，继续尝试：" + wxnError(e), label); }
     }
     const exp = state.ck ? wxnJwtExp(state.ck) : 0;
     if (state.rt && (!state.ck || (exp && exp - Date.now() < 24 * 3600 * 1000))) {
         try { await wxnRefresh(ctx, state, p); }
         catch (e) {
             if (!state.ck) throw e;
-            wxnLog(p, "预刷新登录态失败：" + wxnError(e));
+            wxnLog(p, "预刷新登录态失败：" + wxnError(e), label);
         }
     }
     const base = p.routeBase + p.signBase;
     let res = await wxnApiAuth(ctx, state, p, base + "/isSignIn", null);
     if (!wxnApiOk(res)) {
-        wxnLog(p, "签到查询失败：" + wxnErrMsg(res));
-        wxnNotify(ctx, p, "签到查询失败", wxnErrMsg(res));
+        wxnLog(p, "签到查询失败：" + wxnErrMsg(res), label);
+        wxnNotify(ctx, p, "签到查询失败", wxnErrMsg(res), label);
         return;
     }
     const info = res.inner.data || {};
     if (Number(info.status) === 1) {
-        wxnLog(p, "今日已签到，连续 " + (Number(info.signInDays) || 0) + " 天");
-        wxnNotify(ctx, p, "今日已签到", "已连续签到 " + (Number(info.signInDays) || 0) + " 天");
+        wxnLog(p, "今日已签到，连续 " + (Number(info.signInDays) || 0) + " 天", label);
+        wxnNotify(ctx, p, "今日已签到", "已连续签到 " + (Number(info.signInDays) || 0) + " 天", label);
         return;
     }
     let signed = await wxnApiAuth(ctx, state, p, base + "/daySignIn", null);
     if (!wxnApiOk(signed) || signed.inner.data !== true) {
-        wxnLog(p, "签到失败：" + wxnErrMsg(signed));
-        wxnNotify(ctx, p, "签到失败", wxnErrMsg(signed));
+        wxnLog(p, "签到失败：" + wxnErrMsg(signed), label);
+        wxnNotify(ctx, p, "签到失败", wxnErrMsg(signed), label);
         return;
     }
-    wxnLog(p, "daySignIn 成功");
+    wxnLog(p, "daySignIn 成功", label);
     let after = info;
     try {
         const res2 = await wxnApiAuth(ctx, state, p, base + "/isSignIn", null);
@@ -621,17 +784,29 @@ async function wxnTaskProfile(ctx, profile) {
         const rp = await wxnApiAuth(ctx, state, p, base + "/userPoints", null);
         if (wxnApiOk(rp) && rp.inner.data && rp.inner.data.points !== undefined) lines.push("当前积分 " + rp.inner.data.points);
     } catch (e) {}
-    wxnLog(p, "签到成功，连续 " + (Number(after.signInDays) || 0) + " 天" + (after.points !== undefined && after.points !== null ? "，本次 +" + after.points + " 积分" : ""));
-    wxnNotify(ctx, p, "签到成功", lines.join("\n"));
+    wxnLog(p, "签到成功，连续 " + (Number(after.signInDays) || 0) + " 天" + (after.points !== undefined && after.points !== null ? "，本次 +" + after.points + " 积分" : ""), label);
+    wxnNotify(ctx, p, "签到成功", lines.join("\n"), label);
 }
 
 async function wxnTaskRun(ctx) {
     for (let i = 0; i < WXN_PROFILE_LIST.length; i++) {
         const p = WXN_PROFILE_LIST[i];
-        try { await wxnTaskProfile(ctx, p); }
-        catch (e) {
-            wxnLog(p, "任务异常：" + wxnError(e));
-            wxnNotify(ctx, p, "任务异常", wxnError(e));
+        const container = wxnLoad(ctx, p);
+        const accs = container.accounts.filter(a => a.ck || a.rt);
+        if (!accs.length) {
+            wxnLog(p, "未找到登录态");
+            wxnNotify(ctx, p, "未获取登录态", "请打开「" + p.name + "」小程序一次，登录后会自动保存 CK");
+            continue;
+        }
+        const multi = accs.length > 1;
+        for (let j = 0; j < accs.length; j++) {
+            const acc = accs[j];
+            const label = multi ? wxnAccountLabel(acc, j) : "";
+            try { await wxnTaskProfile(ctx, p, acc, label); }
+            catch (e) {
+                wxnLog(p, "任务异常：" + wxnError(e), label);
+                wxnNotify(ctx, p, "任务异常", wxnError(e), label);
+            }
         }
     }
 }
@@ -649,24 +824,54 @@ async function wxnCaptureRequest(ctx) {
     const device = wxnHeader(headers, "x-recharge-device");
     let ck = base && base.indexOf("eyJ") === 0 ? base : "";
     if (!ck && !profile.legacy && auth && auth.indexOf("eyJ") === 0) ck = auth;
-    const state = wxnLoad(ctx, profile);
+    const container = wxnLoad(ctx, profile);
+    let acc = null;
     let changed = false;
-    if (ck && state.ck !== ck) {
-        state.ck = ck;
-        state.ckExp = wxnJwtExp(ck) || state.ckExp || 0;
-        changed = true;
+    let created = false;
+    if (ck) {
+        // 1) 同 token 的账号已存在 → 只更新设备号
+        acc = wxnFindAccount(container, a => a.ck === ck);
+        // 2) token 里带账号标识 → 匹配同标识账号（重新登录换了 token 的情况）
+        if (!acc) {
+            const ident = wxnJwtIdentity(ck);
+            if (ident) acc = wxnFindAccount(container, a => a.id === "u:" + ident || a.ident === ident);
+        }
+        // 3) 仍是新账号 → 新建一个槽位
+        if (!acc) {
+            acc = wxnNewAccount(container, {
+                id: wxnAccountId({ ck: ck }),
+                ck: ck,
+                ckExp: wxnJwtExp(ck) || 0,
+                device: device || WXN_DEVICE_DEFAULT
+            });
+            created = true;
+            // 同一 App 的 appAuth 与账号无关，新账号直接复用已有的，省一次请求
+            if (profile.legacy) {
+                const donor = wxnFindAccount(container, a => a !== acc && a.appAuth);
+                if (donor) {
+                    acc.appAuth = donor.appAuth;
+                    acc.appAuthAt = donor.appAuthAt;
+                    acc.appAuthTtl = donor.appAuthTtl;
+                }
+            }
+        } else {
+            if (acc.ck !== ck) { acc.ck = ck; acc.ckExp = wxnJwtExp(ck) || acc.ckExp || 0; changed = true; }
+            if (device && acc.device !== device) { acc.device = device; changed = true; }
+        }
+        wxnReindex(container, acc);
+    } else if (device) {
+        // 没有 token 的请求：仅当只有一个账号时才用它更新设备号
+        const only = container.accounts.length === 1 ? container.accounts[0] : null;
+        if (only && only.device !== device) { only.device = device; acc = only; changed = true; }
     }
-    if (device && state.device !== device) {
-        state.device = device;
-        changed = true;
-    }
-    if (!changed) return;
-    const first = !state.ckNotified && state.ck;
-    if (first) state.ckNotified = true;
-    wxnSave(ctx, profile, state);
+    if (!created && !changed) return;
+    const first = !acc.ckNotified && acc.ck;
+    if (first) acc.ckNotified = true;
+    wxnSave(ctx, profile, acc);
     if (first) {
-        wxnLog(profile, "首次获取 CK 成功");
-        wxnNotify(ctx, profile, "CK 已获取", "登录态已自动保存，每日 08:35 自动签到");
+        wxnLog(profile, "首次获取 CK 成功", wxnAccountLabel(acc, container.accounts.indexOf(acc)));
+        wxnNotify(ctx, profile, "CK 已获取", (acc.user ? acc.user + "\n" : "") + "登录态已自动保存，每日 08:35 自动签到",
+            container.accounts.length > 1 ? wxnAccountLabel(acc, container.accounts.indexOf(acc)) : "");
     } else {
         wxnLog(profile, "CK 已更新（静默）");
     }
@@ -692,16 +897,38 @@ async function wxnCaptureResponse(ctx) {
     let inner = null;
     try { inner = JSON.parse(wxnSm4Decrypt(outer.data)); } catch (e) { return; }
     if (!inner) return;
-    const state = wxnLoad(ctx, profile);
+    const container = wxnLoad(ctx, profile);
+    const reqDevice = wxnHeader(headers, "x-recharge-device");
     let tokenChanged = false;
     let authChanged = false;
     let firstCk = false;
+    let acc = null;
     if (/\/auth\/(appletLogin|token)$/.test(path)) {
         const data = inner.data;
         if (data && typeof data === "object" && data.access_token) {
-            tokenChanged = wxnApplyAuthData(state, data);
-            if (state.ck && !state.ckNotified) {
-                state.ckNotified = true;
+            const token = String(data.access_token);
+            // 1) 同 token 的账号
+            acc = wxnFindAccount(container, a => a.ck === token);
+            // 2) 同 refreshToken（刷新时旧 token 已换新，rt 通常不变）
+            if (!acc && data.refresh_token) acc = wxnFindAccount(container, a => a.rt === String(data.refresh_token));
+            // 3) 同账号标识
+            if (!acc) {
+                const ident = wxnJwtIdentity(token) || wxnDataIdentity(data);
+                if (ident) acc = wxnFindAccount(container, a => a.id === "u:" + ident || a.ident === ident || a.user === ident);
+            }
+            // 4) 全新账号
+            if (!acc) {
+                acc = wxnNewAccount(container, { id: wxnAccountId({ ck: token }), ck: token, device: reqDevice || WXN_DEVICE_DEFAULT });
+                if (profile.legacy) {
+                    const donor = wxnFindAccount(container, a => a !== acc && a.appAuth);
+                    if (donor) { acc.appAuth = donor.appAuth; acc.appAuthAt = donor.appAuthAt; acc.appAuthTtl = donor.appAuthTtl; }
+                }
+            }
+            tokenChanged = wxnApplyAuthData(acc, data);
+            acc.updatedAt = Date.now();
+            acc = wxnReindex(container, acc);
+            if (acc.ck && !acc.ckNotified) {
+                acc.ckNotified = true;
                 firstCk = true;
             }
         }
@@ -709,16 +936,26 @@ async function wxnCaptureResponse(ctx) {
     if (profile.legacy && /\/auth\/appAuth$/.test(path)) {
         const data = inner.data;
         if (data && typeof data === "object" && data.appAuth) {
-            if (state.appAuth !== data.appAuth) authChanged = true;
-            state.appAuth = data.appAuth;
-            state.appAuthAt = Date.now();
-            state.appAuthTtl = Number(data.timeout || 2592000) * 1000;
+            // appAuth 与 App（appId/appSecret）绑定，与账号无关：同设备号的账号都更新一遍
+            const targets = container.accounts.filter(a => a.device === reqDevice);
+            const list = targets.length ? targets : (container.accounts.length ? [container.accounts[0]] : []);
+            for (let i = 0; i < list.length; i++) {
+                const t = list[i];
+                if (t.appAuth !== data.appAuth) authChanged = true;
+                t.appAuth = data.appAuth;
+                t.appAuthAt = Date.now();
+                t.appAuthTtl = Number(data.timeout || 2592000) * 1000;
+                t.updatedAt = Date.now();
+                wxnBind(container, t);
+            }
         }
     }
-    if (tokenChanged || authChanged || firstCk) wxnSave(ctx, profile, state);
+    if (tokenChanged || authChanged || firstCk) wxnSave(ctx, profile, container);
     if (firstCk) {
-        wxnLog(profile, "首次获取 CK 成功");
-        wxnNotify(ctx, profile, "CK 已获取", (state.user ? state.user + "\n" : "") + "登录态已自动保存，每日 08:35 自动签到");
+        const idx = container.accounts.indexOf(acc);
+        const label = container.accounts.length > 1 ? wxnAccountLabel(acc, idx) : "";
+        wxnLog(profile, "首次获取 CK 成功", label);
+        wxnNotify(ctx, profile, "CK 已获取", (acc.user ? acc.user + "\n" : "") + "登录态已自动保存，每日 08:35 自动签到", label);
     } else if (tokenChanged) {
         wxnLog(profile, "登录态已更新（静默）");
     } else if (authChanged) {
