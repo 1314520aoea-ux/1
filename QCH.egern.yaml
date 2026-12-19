@@ -1,0 +1,24 @@
+name: 七彩虹商城签到
+description: 七彩虹商城每日签到+点赞，多账号极简通知。打开小程序我的页抓账号。
+#换了签到体系，解密源码，已修复签到
+author: 自殺劝阻接线员
+homepage: https://t.me/Cc_12578
+scriptings:
+  - http_response:
+      name: 七彩虹抓账号
+      match: ^https://interface\.skycolorful\.com/api/User/GetUserInfo
+      script_url: QCH.egern.js
+      body_required: true
+      timeout: 10
+      env:
+        MODE: capture
+  - schedule:
+      name: 七彩虹签到
+      cron: "40 2 * * *"
+      script_url: QCH.egern.js
+      timeout: 300
+      env:
+        MODE: schedule
+mitm:
+  hostnames:
+    - interface.skycolorful.com
