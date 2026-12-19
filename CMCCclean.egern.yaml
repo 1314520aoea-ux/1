@@ -1,0 +1,28 @@
+# 中国移动App净化模块（Egern）
+# 免责声明：本模块仅供个人学习研究与技术交流，严禁用于商业用途、批量注册、刷量牟利等违规行为；
+# 使用可能违反商家或平台服务协议，封号、积分清零、奖励取消、会员权益收回等后果由使用者自行承担；
+# 本模块与商家及平台无关，不代表其立场；按“现状”提供，不保证可用性与持续有效；
+# 凭证由使用者自行保管，请勿转发含凭证的抓包文件；继续导入运行即视为同意本声明，不同意请删除。
+author: 自殺劝阻接线员
+homepage: https://t.me/Cc_12578
+name: 中国移动净化
+description: 去除开屏广告、首页弹窗与悬浮广告、推荐区块，精简底部导航与我的页，清除红点角标、推送、Toast与搜索热词。
+rules:
+  - url_regex:
+      match: ^https://res\.app\.coc\.10086\.cn/zmfs/blank\.(png|html)
+      policy: REJECT
+  - url_regex:
+      match: ^https?://client\.app\.coc\.10086\.cn/biz-orange/DN/init/startInit
+      policy: REJECT
+scriptings:
+  - http_response:
+      name: 中国移动净化
+      match: ^https://client\.app\.coc\.10086\.cn/biz-orange/(DN/init/getNavigation|DN/bottomNavigationService/getNavigationInfo|DN/homePage/getTopAreaList|DN/multipleInterfaces/aggregationData|DN/myPageNew/getMyPageNew|DN/mypage/getMyPageWaterFall|SHS/codeTable/getHomeCodeTableList|SHS/codeTable/getPointConfiqUration|DH/toast/august/getToast|DH/message_query/index/getLatestPushMsg|DH/msg/ph/unReadTotal|DN/searchWord/getSearchWordInfo)(\?|$)
+      script_url: https://raw.githubusercontent.com/1314520aoea-ux/1/refs/heads/main/CMCCclean.egern.js
+      body_required: true
+      timeout: 10
+      max_size: 4194304
+mitm:
+  hostnames:
+    - client.app.coc.10086.cn
+    - res.app.coc.10086.cn
