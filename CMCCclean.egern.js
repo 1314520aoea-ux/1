@@ -15,7 +15,7 @@
 // ============================================
 
 
-// 中国移动App净化（Egern版，源自 ZenmoFeiShi）去开屏/弹窗/悬浮广告等
+// 中国移动App净化（Egern版）去开屏/弹窗/悬浮广告等
 let $request={url:'',headers:{}},$response={headers:{},body:''};
 export default async function(ctx){
   $request={url:ctx.request.url,headers:ctx.request.headers||{}};
