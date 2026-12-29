@@ -1,0 +1,14 @@
+# 特来电签到（QX 重写资源，配合仓库里的特来电.js 使用）
+# 说明：QX 资源只能加这种 snippet/conf，不能直接加 .js 脚本链接。
+# 免责声明：仅供个人学习研究，严禁商用/批量注册/刷量；可能违反平台服务协议，
+# 封号、积分清零、奖励取消等后果自担；与商家平台无关；按现状提供不保证可用；
+# 凭证自行保管勿转发抓包；继续使用即同意，不同意请删除。
+
+[rewrite_local]
+^https:\/\/sgi\.teld\.(?:cn|cc)\/api\/[Ii]nvoke url script-request-header https://raw.githubusercontent.com/1314520aoea-ux/1/refs/heads/main/%E7%89%B9%E6%9D%A5%E7%94%B5.js
+
+[task_local]
+20 7 * * * https://raw.githubusercontent.com/1314520aoea-ux/1/refs/heads/main/%E7%89%B9%E6%9D%A5%E7%94%B5.js, tag=特来电签到, enabled=true
+
+[MITM]
+hostname = sgi.teld.cn, sgi.teld.cc
