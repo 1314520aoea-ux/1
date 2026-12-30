@@ -1,0 +1,38 @@
+# EplayerX 资源徽章包 · 彩色官方 Logo 风
+
+38 个徽章，8 个分组：分辨率 / 来源 / 视频 / 编码 / 音频 / 声道 / 字幕 / 其他。
+全部 SVG 矢量图（文字已转曲为路径，不依赖字体），统一 128 单位画布高度、
+同一基线对齐，深色背景下清晰，任意缩放不糊、无锯齿。
+
+## 怎么用
+
+徽章包需要一个能公开访问的 `badges.json` 地址。推荐传到你自己的 GitHub 仓库：
+
+1. 在 GitHub 新建仓库 `eplayerx-badges`（公开 Public）。
+2. 把本目录里的 `badges.json` 和整个 `badges/` 文件夹上传到仓库根目录
+   （网页端 Add file → Upload files 拖进去即可，`badges/` 文件夹整体拖）。
+3. `badges.json` 里的图片地址已经预填为
+   `https://raw.githubusercontent.com/1314520aoea-ux/eplayerx-badges/main/badges/xxx.svg`
+   如果你的仓库名或分支不同，用文本编辑器把前缀
+   `https://raw.githubusercontent.com/1314520aoea-ux/eplayerx-badges/main/badges/`
+   整体替换成你的仓库对应地址再上传。
+4. 打开 EplayerX → 设置 → 资源徽章 → 添加，粘贴：
+   `https://raw.githubusercontent.com/1314520aoea-ux/eplayerx-badges/main/badges.json`
+   然后在列表里点选启用这个包。
+
+国内 raw.githubusercontent.com 有时慢，可以换 jsDelivr 加速地址，格式：
+`https://cdn.jsdelivr.net/gh/1314520aoea-ux/eplayerx-badges@main/badges.json`
+（图片前缀同理换成 `https://cdn.jsdelivr.net/gh/1314520aoea-ux/eplayerx-badges@main/badges/`）
+
+## 匹配规则
+
+按文件名/媒体信息里的关键词匹配（大小写不敏感），常见写法都覆盖了，例如：
+`2160p`/`4K`、`DV`/`DoVi`/`Dolby Vision`、`Atmos`、`DTS-X`/`DTSX`、`DD+`/`DDP`、
+`HEVC`/`H.265`/`x265`、`中字`/`双字`/`国配`/`粤语` 等。
+想改规则直接编辑 `badges.json` 里对应条目的 `pattern`（正则），推到 GitHub 后
+在 EplayerX 里重新添加一次地址即可刷新。
+
+## 说明
+
+徽章图形为自行绘制的品牌风格示意（配色与字形风格参考各品牌公开形象），
+非官方素材，仅供个人媒体库界面使用。
