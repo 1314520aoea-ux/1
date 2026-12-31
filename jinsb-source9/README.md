@@ -1,4 +1,4 @@
-# jinsb 插件源 · WeChat Lite 2.4
+# jinsb 插件源 · WeChat Lite 2.5
 
 作者：自殺劝阻接线员 · https://t.me/Cc_12578
 
@@ -69,9 +69,21 @@ jinsb 的 JS 桥把 `long long` 转成 double 再给脚本（`Script.m` 的 `to_
 - 插入提示后检查原消息的 `m_uiStatus` / `m_uiMessageType` / `m_nsContent` 是否被微信改动：改了就在日志里记下 `origin changed after insert: ...` 并恢复原值；没改则记 `origin unchanged after insert (status ..., type ..., len ...)`。
 - 说明：之前「深色模式气泡变白、文字看不见」是替换深色图标导致的，换回原图标即恢复，与本插件无关。
 
+## 2.5：加入去广告（按锤子助手 3.0.5 的 hook）
+
+三个开关（默认开）：
+
+| 开关 | 锤子助手设置名 | hook 与做法 |
+|---|---|---|
+| 朋友圈广告 | `disablePYQGG` | `-[WCAdvertiseStorage setOAdvertiseData:]` 直接吞掉（不调原方法）；`-[WCAdvertiseDataHelper init]` 返回 nil |
+| 小程序开屏广告 | `disableXCXQDGG` | `-[WAAppTaskSplashADConfig splashADEnableNumber]` 返回 `@0` |
+| 消息页顶部横幅按钮 | `disableXXYQTSBZXTS` | `-[MainFrameHeaderLogic addBannerBtn:withAnim:]` 当按钮是 `MFWebMMBtn` 时跳过 |
+
+说明：jinsb 的 hook 只在主线程调用时进脚本，若这些方法在后台线程被调用则原方法照常执行（广告拦不住），日志里 `ad-block:` 行可以看到是否命中。锤子助手里还有「隐藏朋友圈来源（disablePYQShowSource）」「朋友圈折叠（disableFoldWithPYQ）」等设置，不属于去广告，未移植。
+
 ## 文件
 
-- `tweaks/WeChatLite/package.json`：插件信息与开关（消息防撤回，当前 2.4）
+- `tweaks/WeChatLite/package.json`：插件信息与开关（消息防撤回 + 去广告，当前 2.5）
 - `tweaks/WeChatLite/tweak.js`：脚本
 - `public/`：`tools/make_source.py` 生成的源（repo.json + packages/com.ningyan.wechatlite-2.0.json）
 

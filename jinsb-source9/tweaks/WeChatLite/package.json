@@ -1,15 +1,33 @@
 {
  "id": "com.ningyan.wechatlite",
  "name": "WeChat Lite",
- "version": "2.4",
+ "version": "2.5",
  "author": "自殺劝阻接线员 (https://t.me/Cc_12578)",
  "section": "Apps",
  "app": "com.tencent.xin",
- "description": "消息防撤回：按锤子助手 3.0.5 的撤回拦截流程重写；2.4 每条撤回只留一条提示（排在原消息下方）、深色模式提示文字调亮，并记录/恢复被微信改动的原消息状态。作者：自殺劝阻接线员 https://t.me/Cc_12578",
+ "description": "消息防撤回 + 去广告（朋友圈广告、小程序开屏广告、消息页顶部横幅按钮），按锤子助手 3.0.5 的 hook 重写。作者：自殺劝阻接线员 https://t.me/Cc_12578",
  "prefs": [
   {
    "key": "antirevoke",
    "title": "消息防撤回",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "noad_pyq",
+   "title": "朋友圈广告",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "noad_xcx",
+   "title": "小程序开屏广告",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "noad_banner",
+   "title": "消息页顶部横幅按钮",
    "kind": "switch",
    "default": true
   }

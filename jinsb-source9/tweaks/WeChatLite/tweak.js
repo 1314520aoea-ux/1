@@ -1,4 +1,4 @@
-// WeChat Lite v2.4 - anti-revoke for 微信 (jinsb script tweak), ported from 锤子助手 3.0.5 (WeChatTweak.dylib).
+// WeChat Lite v2.5 - anti-revoke + ad block for 微信 (jinsb script tweak), ported from 锤子助手 3.0.5 (WeChatTweak.dylib).
 //
 // v2.0 -> v2.1, from the jinsb log of the device:
 //   * -[MessageRevokeMgr onRevokeMsg:] and -[MessageBatchRevokeMgr onRevokeMsg:] hook fine, but
@@ -551,7 +551,7 @@ function dumpClassMethods(name, max, re) {
 
 function probe() {
   try {
-    logi("---- probe v2.4 start ----");
+    logi("---- probe v2.5 start ----");
     dumpClassMethods("MMServiceWrapper", 5000, null);
     dumpClassMethods("CMessageMgr", 9000, /GetMsg|AddLocal|AddMsg|InsertMsg|Revoke|MsgWrap|MainThread/);
     dumpClassMethods("MMContext", 3500, /[Ss]ervice/);
@@ -592,10 +592,55 @@ function probe() {
 
     logi("probe SettingUtil.getCurUsrName = " + safeCall(classOrNull("SettingUtil"), "getCurUsrName"));
     logi("probe CMessageWrap.isSenderFromMsgWrap: = " + responds(classOrNull("CMessageWrap"), "isSenderFromMsgWrap:"));
-    logi("---- probe v2.4 end ----");
+    logi("---- probe v2.5 end ----");
   } catch (e) {
     logi("probe failed:", String(e));
   }
+}
+
+// ---------------- ad blocking (same hooks as 锤子助手) ----------------
+// disablePYQGG: -[WCAdvertiseStorage setOAdvertiseData:] is not called, -[WCAdvertiseDataHelper init] returns nil
+// disableXCXQDGG: -[WAAppTaskSplashADConfig splashADEnableNumber] returns @0
+// disableXXYQTSBZXTS: -[MainFrameHeaderLogic addBannerBtn:withAnim:] is skipped when the button is MFWebMMBtn
+var adSaid = {};
+function adSay(what) {
+  if (adSaid[what]) return;
+  adSaid[what] = true;
+  logi("ad-block: " + what);
+}
+
+function hookAdBlock() {
+  var ok = 0;
+  try {
+    if (hook("WCAdvertiseStorage", "setOAdvertiseData:", function (self, orig, data) {
+      if (pref("noad_pyq")) { adSay("dropped WCAdvertiseStorage setOAdvertiseData:"); return 0; }
+      return orig();
+    })) ok++;
+  } catch (e) { logi("hook WCAdvertiseStorage failed:", String(e)); }
+  try {
+    if (hook("WCAdvertiseDataHelper", "init", function (self, orig) {
+      if (pref("noad_pyq")) { adSay("WCAdvertiseDataHelper init -> nil"); return null; }
+      return orig();
+    })) ok++;
+  } catch (e) { logi("hook WCAdvertiseDataHelper failed:", String(e)); }
+  try {
+    if (hook("WAAppTaskSplashADConfig", "splashADEnableNumber", function (self, orig) {
+      if (pref("noad_xcx")) { adSay("splashADEnableNumber -> 0"); return 0; }
+      return orig();
+    })) ok++;
+  } catch (e) { logi("hook WAAppTaskSplashADConfig failed:", String(e)); }
+  try {
+    if (hook("MainFrameHeaderLogic", "addBannerBtn:withAnim:", function (self, orig, btn, anim) {
+      if (pref("noad_banner")) {
+        try {
+          var C = classOrNull("MFWebMMBtn");
+          if (C && btn && btn.isKindOfClass_(C)) { adSay("skipped MFWebMMBtn banner"); return 0; }
+        } catch (e1) {}
+      }
+      return orig();
+    })) ok++;
+  } catch (e) { logi("hook MainFrameHeaderLogic failed:", String(e)); }
+  return ok;
 }
 
 // ---------------- install ----------------
@@ -626,7 +671,8 @@ function install() {
   var captures = ["AddMsg:MsgWrap:", "AsyncOnAddMsg:MsgWrap:", "AsyncOnAddMsgForSession:MsgWrap:NewMsgArriveNotify:",
     "MainThreadNotifyToExt:", "OnSendMessageSuccess:", "AddEmoticonMsg:MsgWrap:"];
   for (var i = 0; i < captures.length; i++) if (hookCapture("CMessageMgr", captures[i])) cap++;
-  logi("WeChat Lite v2.4 installed, hooks=" + ok + ", capture hooks=" + cap);
+  var ad = hookAdBlock();
+  logi("WeChat Lite v2.5 installed, hooks=" + ok + ", capture hooks=" + cap + ", ad hooks=" + ad);
   after(2.5, probe);
 }
 
