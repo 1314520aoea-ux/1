@@ -1,0 +1,18 @@
+{
+ "id": "com.ningyan.wechatlite",
+ "name": "WeChat Lite",
+ "version": "1.0",
+ "author": "默默",
+ "description": "消息防撤回（参考锤子助手功能，用 jinsb JS 重写）。",
+ "section": "Apps",
+ "app": "com.tencent.xin",
+ "prefs": [
+  {
+   "key": "antirevoke",
+   "title": "消息防撤回",
+   "kind": "switch",
+   "default": true
+  }
+ ],
+ "script": "// WeChat Lite - runs in WeChat (\"app\" in package.json).\n// Anti-revoke: MessageRevokeMgr onRevokeMsg: is where WeChat handles an incoming\n// revoke; making it do nothing keeps the original message in place.\nlet turn = null;\nfunction apply() {\n  const on = !!pref(\"antirevoke\");\n  if (!turn) {\n    try { turn = always(\"MessageRevokeMgr\", \"onRevokeMsg:\", 0); }\n    catch (e) { log(\"WeChat Lite: hook failed\", String(e)); return; }\n  }\n  turn(on);\n  log(\"WeChat Lite anti-revoke\", on ? \"on\" : \"off\");\n}\napply();\nonPrefs(apply);\nonSwitch(on => { if (turn) turn(on && !!pref(\"antirevoke\")); });\n"
+}
