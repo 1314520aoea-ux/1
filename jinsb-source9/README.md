@@ -1,4 +1,6 @@
-# jinsb 插件源 · WeChat Lite 2.0
+# jinsb 插件源 · WeChat Lite 2.3
+
+作者：自殺劝阻接线员 · https://t.me/Cc_12578
 
 在 jinsb 的 Sources 里添加：
 
@@ -55,9 +57,15 @@ jinsb 的 JS 桥把 `long long` 转成 double 再给脚本（`Script.m` 的 `to_
 2. **提示在原消息上面**：jinsb 的 JS 桥把 int64 转成 double，提示的 `m_n64MesSvrID` 是四舍五入后的值（略小于原文 svrID），同 `createTime` 时排序跑到原文上面。
    2.2：提示的 `m_uiCreateTime` 设为原文 `createTime + 1`，排到原消息下方；`m_n64MesSvrID` 仍保留四舍五入值，供点提示跳回原消息时比对。
 
+## 2.3 相对 2.2 的改动
+
+- **每条撤回只留一条提示**：去重键改为 `session:newmsgid`，在查找原消息之前就判重；微信先调 `MessageRevokeMgr onRevokeMsg:` 再调 `MessageBatchRevokeMgr onRevokeMsg:`，第二次直接吞掉不再插提示。查找候选时同时跳过类型 10000 以及内容带「拦截到 … 撤回消息」/「weixin://showMsg」的本地提示消息，避免把刚插入的提示当成原消息。
+- **深色模式提示文字调亮**：`<_wc_custom_link_>` 的 `color` 在深色模式下用 `#8FA8D0`，浅色模式仍用锤子助手的 `#66789E`（通过窗口 `traitCollection.userInterfaceStyle` 判断）。
+- 作者：**自殺劝阻接线员** · https://t.me/Cc_12578
+
 ## 文件
 
-- `tweaks/WeChatLite/package.json`：插件信息与开关（消息防撤回，当前 2.2）
+- `tweaks/WeChatLite/package.json`：插件信息与开关（消息防撤回，当前 2.3）
 - `tweaks/WeChatLite/tweak.js`：脚本
 - `public/`：`tools/make_source.py` 生成的源（repo.json + packages/com.ningyan.wechatlite-2.0.json）
 

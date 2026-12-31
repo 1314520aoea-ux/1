@@ -1,4 +1,4 @@
-// WeChat Lite v2.2 - anti-revoke for 微信 (jinsb script tweak), ported from 锤子助手 3.0.5 (WeChatTweak.dylib).
+// WeChat Lite v2.3 - anti-revoke for 微信 (jinsb script tweak), ported from 锤子助手 3.0.5 (WeChatTweak.dylib).
 //
 // v2.0 -> v2.1, from the jinsb log of the device:
 //   * -[MessageRevokeMgr onRevokeMsg:] and -[MessageBatchRevokeMgr onRevokeMsg:] hook fine, but
@@ -197,6 +197,9 @@ function scanArray(arr, svrNum, tag) {
       var mt = 0;
       try { mt = Number(w.m_uiMessageType()); } catch (e2) {}
       if (mt === 10000) continue; // a notice we inserted ourselves carries the original svrID
+      var ct = safeCall(w, "m_nsContent");
+      if (ct.indexOf("\u62e6\u622a\u5230 ") >= 0 && ct.indexOf("\u64a4\u56de\u6d88\u606f") >= 0) continue;
+      if (ct.indexOf("weixin://showMsg") >= 0) continue;
       return w;
     } catch (e) {}
   }
@@ -321,6 +324,30 @@ function contentSummary(w) {
   return "";
 }
 
+function isDarkMode() {
+  try {
+    var app = classOrNull("UIApplication");
+    if (app && responds(app, "sharedApplication")) {
+      var sa = app.sharedApplication();
+      if (sa) {
+        var wins = sa.windows();
+        if (wins && wins.length) {
+          var tc = wins[0].traitCollection();
+          if (tc && Number(tc.userInterfaceStyle()) === 2) return true;
+        }
+      }
+    }
+  } catch (e) {}
+  try {
+    var TC = classOrNull("UITraitCollection");
+    if (TC && responds(TC, "currentTraitCollection")) {
+      var tc2 = TC.currentTraitCollection();
+      if (tc2 && Number(tc2.userInterfaceStyle()) === 2) return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
 function formatTime(ts) {
   var t = Number(ts) || 0;
   try {
@@ -384,6 +411,13 @@ function handleRevoke(self, orig, arg) {
     return orig();
   }
 
+  // WeChat calls MessageRevokeMgr and MessageBatchRevokeMgr for the same revoke: one notice per newmsgid
+  var dedupeKey = session + ":" + svrNum;
+  if (seenKeys[dedupeKey]) {
+    logi("duplicate revoke skipped: " + dedupeKey);
+    return 0; // already handled: swallow without a second notice
+  }
+
   var revokeTime = safeNum(arg, "m_uiCreateTime");
   if (!revokeTime) revokeTime = Math.floor(Date.now() / 1000);
 
@@ -418,9 +452,10 @@ function handleRevoke(self, orig, arg) {
   var summary = contentSummary(origin);
   var originTime = safeNum(origin, "m_uiCreateTime");
   var timeStr = formatTime(originTime);
+  var linkColor = isDarkMode() ? "#8FA8D0" : "#66789E";
   var text;
   if (summary) {
-    text = "<_wc_custom_link_ color=\"#66789E\" href=\"weixin://showMsg\">" + timeStr +
+    text = "<_wc_custom_link_ color=\"" + linkColor + "\" href=\"weixin://showMsg\">" + timeStr +
       "\n拦截到 " + displayName + " 的撤回消息:\n" + summary + "</_wc_custom_link_>";
   } else {
     text = "\u2191\u4ee5\u4e0a\u6d88\u606f\u88ab\u5bf9\u65b9\u64a4\u56de\u2191\n" + timeStr +
@@ -428,16 +463,11 @@ function handleRevoke(self, orig, arg) {
   }
 
   var originSvr = safeNum(origin, "m_n64MesSvrID");
-  var localId = safeNum(origin, "m_uiMesLocalID");
-  var key = originSession + ":" + originSvr + ":" + localId;
-  if (alreadySeen(key)) {
-    logi("duplicate revoke notice skipped");
-    return 0; // still swallow the revoke
-  }
 
   try {
     var CW = classOrNull("CMessageWrap");
     if (!CW) return orig();
+    alreadySeen(dedupeKey);
     var wrap = CW.alloc().initWithMsgType_(10000);
     if (!wrap) return orig();
     wrap.setM_nsFromUsr_(originSession);
@@ -501,7 +531,7 @@ function dumpClassMethods(name, max, re) {
 
 function probe() {
   try {
-    logi("---- probe v2.2 start ----");
+    logi("---- probe v2.3 start ----");
     dumpClassMethods("MMServiceWrapper", 5000, null);
     dumpClassMethods("CMessageMgr", 9000, /GetMsg|AddLocal|AddMsg|InsertMsg|Revoke|MsgWrap|MainThread/);
     dumpClassMethods("MMContext", 3500, /[Ss]ervice/);
@@ -542,7 +572,7 @@ function probe() {
 
     logi("probe SettingUtil.getCurUsrName = " + safeCall(classOrNull("SettingUtil"), "getCurUsrName"));
     logi("probe CMessageWrap.isSenderFromMsgWrap: = " + responds(classOrNull("CMessageWrap"), "isSenderFromMsgWrap:"));
-    logi("---- probe v2.2 end ----");
+    logi("---- probe v2.3 end ----");
   } catch (e) {
     logi("probe failed:", String(e));
   }
@@ -576,7 +606,7 @@ function install() {
   var captures = ["AddMsg:MsgWrap:", "AsyncOnAddMsg:MsgWrap:", "AsyncOnAddMsgForSession:MsgWrap:NewMsgArriveNotify:",
     "MainThreadNotifyToExt:", "OnSendMessageSuccess:", "AddEmoticonMsg:MsgWrap:"];
   for (var i = 0; i < captures.length; i++) if (hookCapture("CMessageMgr", captures[i])) cap++;
-  logi("WeChat Lite v2.2 installed, hooks=" + ok + ", capture hooks=" + cap);
+  logi("WeChat Lite v2.3 installed, hooks=" + ok + ", capture hooks=" + cap);
   after(2.5, probe);
 }
 
