@@ -28,9 +28,27 @@
 jinsb 的 JS 桥把 `long long` 转成 double 再给脚本（`Script.m` 的 `to_js`），19 位的 `newmsgid` 会丢低位，直接把 `Number(newmsgid)` 传给 `GetMsg:n64SvrID:` 一定查不到。
 扫描时 `m_n64MesSvrID` 也是同一个 double，两边对同一个 int64 的舍入结果相同，所以 `Number(w.m_n64MesSvrID()) === Number(newmsgid)` 能稳定命中。
 
+## 2.1 相对 2.0 的改动（根据真机 jinsb_log.txt）
+
+2.0 在真机上 hook 装上了、`onRevokeMsg:` 也命中了，但卡在两处：
+
+1. `[[MMContext currentContext] getService:[CMessageMgr class]]` 在你这个微信版本里返回的是 `MMServiceWrapper`（NSProxy 风格的转发包装）。jinsb 的 JS 桥只会给「类自身定义的方法」建签名，对非 NSObject 根的转发对象直接报 `no method ...`（日志里的 `[BRIDGE] <CMessageMgr: ...> (class MMServiceWrapper, not an NSObject) has no method ...`）。
+2. 你这个微信版本的 `CMessageMgr` 没有 `GetMsg:n64SvrID:` 和 `GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount:`；真机方法表里是：
+   - `GetMsgByCreateTimeDescending:startTime:endTime:types:offset:limit:`
+   - `GetMsgByCreateTimeFromDB:FromID:FromCreateTime:ToCreateTime:Limit:LeftCount:`
+   - `GetMsgCount:FromID:ToID:`
+   - `AddLocalMsg:MsgWrap:fixTime:NewMsgArriveNotify:`
+
+2.1 的做法：
+
+- **拿到真正的 CMessageMgr**：hook 几个微信自己会调用的 CMessageMgr 方法（`AddMsg:MsgWrap:`、`AsyncOnAddMsg:MsgWrap:`、`AsyncOnAddMsgForSession:MsgWrap:NewMsgArriveNotify:`、`MainThreadNotifyToExt:`、`OnSendMessageSuccess:`、`AddEmoticonMsg:MsgWrap:`），回调里 `self` 就是包装后面的真身，存起来后续直接用；另外也会试 `wrapper.service()/target()/...` 这类 getter 解包。
+- **查原消息**：依次尝试 `GetMsg:n64SvrID:` → `GetMsgByCreateTimeFromDB:FromID:FromCreateTime:ToCreateTime:Limit:LeftCount:`（15 分钟窗口 / 24 小时窗口 / 0..now）→ `GetMsgByCreateTimeDescending:startTime:endTime:types:offset:limit:`（两种时间顺序都试），拿到的数组里按 `m_n64MesSvrID` 与 `newmsgid` 的 double 值比对。
+- **插提示**：`AddLocalMsg:MsgWrap:fixTime:NewMsgArriveNotify:`，没有就退回 `AddLocalMsg:MsgWrap:`。
+- **诊断 probe**：启动 2.5 秒后往日志写一次 `probe v2.1 ...` 段，包含 `MMServiceWrapper` 的方法表、`CMessageMgr` 的 GetMsg/AddMsg/AddLocal 方法表、`MMContext` 的 service 相关方法、`MMContext` 和 wrapper 的 ivar、候选 getter 返回值、`SettingUtil.getCurUsrName` 等，方便下一轮只凭日志继续调。
+
 ## 文件
 
-- `tweaks/WeChatLite/package.json`：插件信息与开关（消息防撤回）
+- `tweaks/WeChatLite/package.json`：插件信息与开关（消息防撤回，当前 2.1）
 - `tweaks/WeChatLite/tweak.js`：脚本
 - `public/`：`tools/make_source.py` 生成的源（repo.json + packages/com.ningyan.wechatlite-2.0.json）
 

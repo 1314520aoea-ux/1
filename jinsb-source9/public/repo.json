@@ -5,13 +5,13 @@
   {
    "id": "com.ningyan.wechatlite",
    "name": "WeChat Lite",
-   "version": "2.0",
+   "version": "2.1",
    "author": "默默",
-   "description": "消息防撤回：按锤子助手 3.0.5（WeChatTweak.dylib）的撤回拦截流程重写，拦截对方撤回并在聊天里留下原消息提示。",
+   "description": "消息防撤回：按锤子助手 3.0.5 的撤回拦截流程重写；2.1 适配 MMServiceWrapper 与当前微信的 CMessageMgr 方法（GetMsgByCreateTimeFromDB / GetMsgByCreateTimeDescending / AddLocalMsg）。",
    "section": "Apps",
    "app": "com.tencent.xin",
-   "file": "packages/com.ningyan.wechatlite-2.0.json",
-   "sha256": "399ba3f3a5c6c5d75fd2f137175e61ae65a3963d754457627bb6b07a88f49c6c"
+   "file": "packages/com.ningyan.wechatlite-2.1.json",
+   "sha256": "a420b266830a8d611916a3fb0c7564e8ae6cfd9a3d8999c1f8ab21ece7f4092c"
   }
  ]
 }

@@ -1,23 +1,26 @@
-// WeChat Lite v2.0 - anti-revoke, ported from 锤子助手 3.0.5 (WeChatTweak.dylib) to jinsb's script runtime.
+// WeChat Lite v2.1 - anti-revoke for 微信 (jinsb script tweak), ported from 锤子助手 3.0.5 (WeChatTweak.dylib).
 //
-// What 锤子助手 does (reconstructed from the dylib):
-//   hook -[MessageRevokeMgr onRevokeMsg:] and -[MessageBatchRevokeMgr onRevokeMsg:]
-//   1. the argument is the revoke system message (CMessageWrap); its m_nsContent carries
-//      <session>, <newmsgid>, <fromusr> and <replacemsg>
-//   2. original message = [[[MMContext currentContext] getService:[CMessageMgr class]]
-//                          GetMsg:session n64SvrID:newmsgid]
-//   3. skip if the revoker is me, or the original message was sent by me
-//   4. build a notice text (time / sender / original content or [图片] [视频] ...)
-//   5. insert it as a local system message: [[CMessageWrap alloc] initWithMsgType:10000]
-//      + setM_nsFromUsr / setM_uiStatus:4 / setM_nsContent / setM_uiCreateTime / setM_n64MesSvrID
-//      + [CMessageMgr AddLocalMsg:MsgWrap:fixTime:NewMsgArriveNotify:]
-//   6. do not call the original onRevokeMsg: -> the revoke is swallowed
-//   plus -[SystemMessageCellView onLinkClicked:withRect:] for weixin://showMsg -> returnToOriginalMsg:
+// v2.0 -> v2.1, from the jinsb log of the device:
+//   * -[MessageRevokeMgr onRevokeMsg:] and -[MessageBatchRevokeMgr onRevokeMsg:] hook fine, but
+//     [[MMContext currentContext] getService:[CMessageMgr class]] returns an MMServiceWrapper (an NSProxy-like
+//     wrapper). jinsb's JS bridge cannot call methods that the wrapper forwards (it only builds signatures for
+//     methods found on the class itself, and refuses forwarded ones for non-NSObject-rooted classes), so every
+//     CMessageMgr call failed with "no method ...".
+//   * this WeChat's CMessageMgr has no GetMsg:n64SvrID: / GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount:;
+//     the method list printed by the device shows:
+//       - GetMsgByCreateTimeDescending:startTime:endTime:types:offset:limit:
+//       - GetMsgByCreateTimeFromDB:FromID:FromCreateTime:ToCreateTime:Limit:LeftCount:
+//       - GetMsgCount:FromID:ToID:
+//       - AddLocalMsg:MsgWrap:fixTime:NewMsgArriveNotify: (guarded by respondsToSelector in 锤子助手)
 //
-// jinsb's bridge turns int64 into a double, so newmsgid loses its low bits on the way into JS.
-// The original wrap is therefore found by scanning the session's recent messages with
-// GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount: and comparing m_n64MesSvrID as doubles
-// (both sides round the same int64 the same way), with GetMsg:n64SvrID: kept as a fallback.
+// So v2.1 gets a real CMessageMgr object instead of the wrapper:
+//   a) it hooks a few CMessageMgr methods that WeChat itself calls; when one fires, `self` is the real service
+//      instance (the wrapper forwards to it) and it is kept for later calls;
+//   b) it also asks the wrapper for its wrapped service through the usual getter names;
+//   c) message lookup then uses whichever of the known APIs this WeChat answers to, and the notice is inserted
+//      with AddLocalMsg:MsgWrap:fixTime:NewMsgArriveNotify: (or AddLocalMsg:MsgWrap:).
+// A diagnostic probe runs once at start and logs the wrapper / CMessageMgr / MMContext method and ivar lists so the
+// next round can be tuned from the device log alone.
 
 var TAG = "WeChatLite";
 
@@ -86,24 +89,181 @@ function classOrNull(name) {
   try { return cls(name); } catch (e) { return null; }
 }
 
-function msgMgr() {
+function chunkLog(prefix, text, size) {
+  var s = str(text);
+  var n = Math.ceil(s.length / size) || 1;
+  for (var i = 0; i < n; i++) logi(prefix + "[" + (i + 1) + "/" + n + "] " + s.substring(i * size, (i + 1) * size));
+}
+
+function filterLines(text, re) {
+  var out = [];
+  var lines = str(text).split("\n");
+  for (var i = 0; i < lines.length; i++) if (re.test(lines[i])) out.push(lines[i]);
+  return out.join("\n");
+}
+
+function responds(obj, sel) {
+  try { return !!(obj && obj.respondsToSelector_(sel)); } catch (e) { return false; }
+}
+
+function instancesRespond(name, sel) {
+  try {
+    var C = classOrNull(name);
+    if (!C) return false;
+    if (!C.instancesRespondToSelector_(sel)) return false;
+    return true;
+  } catch (e) { return false; }
+}
+
+// ---------------- the real CMessageMgr ----------------
+var realMgr = null;
+var wrapperMgr = null;
+var capturedVia = "";
+
+function captureMgr(self, via) {
+  try {
+    if (!realMgr && self) {
+      realMgr = self;
+      capturedVia = via;
+      logi("captured real CMessageMgr via -[" + via + "]");
+    }
+  } catch (e) {}
+}
+
+function wrapper() {
+  if (wrapperMgr) return wrapperMgr;
   try {
     var Ctx = classOrNull("MMContext");
     var Mgr = classOrNull("CMessageMgr");
     if (!Ctx || !Mgr) return null;
     var ctx = Ctx.currentContext();
     if (!ctx) return null;
-    return ctx.getService_(Mgr);
-  } catch (e) {
-    logi("getService failed:", String(e));
-    return null;
-  }
+    wrapperMgr = ctx.getService_(Mgr);
+  } catch (e) { logi("getService failed:", String(e)); }
+  return wrapperMgr;
 }
 
+var UNWRAP_GETTERS = ["service", "target", "wrappedService", "innerService", "realService", "originalService",
+  "serviceInstance", "wrapped", "wrappedObject", "wrappedTarget", "impl", "instance", "rawService",
+  "underlyingService", "delegate", "forwardingTarget"];
+
+var unwrapDone = false;
+function unwrappedMgr() {
+  if (realMgr) return realMgr;
+  if (unwrapDone) return null;
+  unwrapDone = true;
+  var w = wrapper();
+  if (!w) return null;
+  for (var i = 0; i < UNWRAP_GETTERS.length; i++) {
+    var name = UNWRAP_GETTERS[i];
+    try {
+      if (w.respondsToSelector_(name)) {
+        var r = w.call(name);
+        if (r) {
+          logi("wrapper." + name + "() ->", String(r));
+          realMgr = r;
+          capturedVia = "wrapper." + name + "()";
+          return realMgr;
+        }
+      }
+    } catch (e) {}
+  }
+  return null;
+}
+
+function workingMgr() {
+  return realMgr || unwrappedMgr();
+}
+
+function newOutPtr() {
+  try {
+    var Data = classOrNull("NSMutableData");
+    if (!Data) return 0;
+    var buf = Data.dataWithLength_(16);
+    return buf ? buf.mutableBytes() : 0;
+  } catch (e) { return 0; }
+}
+
+function scanArray(arr, svrNum, tag) {
+  if (!arr) return null;
+  var n = 0;
+  try { n = arr.length; } catch (e) { n = 0; }
+  if (!n) return null;
+  logi("lookup[" + tag + "] returned " + n + " item(s)");
+  for (var i = 0; i < n; i++) {
+    try {
+      var w = arr[i];
+      if (Number(w.m_n64MesSvrID()) === svrNum) return w;
+    } catch (e) {}
+  }
+  return null;
+}
+
+// Find the original CMessageWrap by its server id (svrNum = double form of newmsgid).
+function lookupOrigin(mgr, session, svrNum, aroundTime) {
+  if (!mgr || !session) return null;
+  var base = Math.max(0, Math.floor(Number(aroundTime) || 0));
+  var now = Math.floor(Date.now() / 1000);
+
+  // 1) direct, when the class has it
+  try {
+    if (mgr.respondsToSelector_("GetMsg:n64SvrID:")) {
+      var w = mgr.GetMsg_n64SvrID_(session, svrNum);
+      if (w) return w;
+    }
+  } catch (e) { logi("GetMsg:n64SvrID: failed:", String(e)); }
+
+  // 2) DB query: GetMsgByCreateTimeFromDB:FromID:FromCreateTime:ToCreateTime:Limit:LeftCount:
+  try {
+    if (mgr.respondsToSelector_("GetMsgByCreateTimeFromDB:FromID:FromCreateTime:ToCreateTime:Limit:LeftCount:")) {
+      var a = mgr.GetMsgByCreateTimeFromDB_FromID_FromCreateTime_ToCreateTime_Limit_LeftCount_(session, 0, Math.max(0, base - 900), base + 120, 200, newOutPtr());
+      var hit = scanArray(a, svrNum, "FromDB window");
+      if (hit) return hit;
+      var b = mgr.GetMsgByCreateTimeFromDB_FromID_FromCreateTime_ToCreateTime_Limit_LeftCount_(session, 0, Math.max(0, base - 86400), base + 120, 300, newOutPtr());
+      var hit2 = scanArray(b, svrNum, "FromDB 24h");
+      if (hit2) return hit2;
+      var b2 = mgr.GetMsgByCreateTimeFromDB_FromID_FromCreateTime_ToCreateTime_Limit_LeftCount_(session, 0, 0, now + 1, 300, newOutPtr());
+      var hit2b = scanArray(b2, svrNum, "FromDB 0..now");
+      if (hit2b) return hit2b;
+    }
+  } catch (e) { logi("FromDB failed:", String(e)); }
+
+  // 3) descending query: GetMsgByCreateTimeDescending:startTime:endTime:types:offset:limit:
+  try {
+    if (mgr.respondsToSelector_("GetMsgByCreateTimeDescending:startTime:endTime:types:offset:limit:")) {
+      var c = mgr.GetMsgByCreateTimeDescending_startTime_endTime_types_offset_limit_(session, base + 120, Math.max(0, base - 900), null, 0, 100);
+      var hit3 = scanArray(c, svrNum, "Descending hi..lo");
+      if (hit3) return hit3;
+      var d = mgr.GetMsgByCreateTimeDescending_startTime_endTime_types_offset_limit_(session, Math.max(0, base - 900), base + 120, null, 0, 100);
+      var hit4 = scanArray(d, svrNum, "Descending lo..hi");
+      if (hit4) return hit4;
+    }
+  } catch (e) { logi("Descending failed:", String(e)); }
+
+  return null;
+}
+
+function insertNotice(mgr, session, wrap) {
+  try {
+    if (mgr.respondsToSelector_("AddLocalMsg:MsgWrap:fixTime:NewMsgArriveNotify:")) {
+      mgr.AddLocalMsg_MsgWrap_fixTime_NewMsgArriveNotify_(session, wrap, 0, 0);
+      return "AddLocalMsg:MsgWrap:fixTime:NewMsgArriveNotify:";
+    }
+  } catch (e) { logi("AddLocalMsg4 failed:", String(e)); }
+  try {
+    if (mgr.respondsToSelector_("AddLocalMsg:MsgWrap:")) {
+      mgr.AddLocalMsg_MsgWrap_(session, wrap);
+      return "AddLocalMsg:MsgWrap:";
+    }
+  } catch (e) { logi("AddLocalMsg2 failed:", String(e)); }
+  return "";
+}
+
+// ---------------- message helpers ----------------
 function isMine(wrap) {
   try {
     var CW = classOrNull("CMessageWrap");
-    if (CW && CW.respondsToSelector_("isSenderFromMsgWrap:")) {
+    if (CW && responds(CW, "isSenderFromMsgWrap:")) {
       if (CW.isSenderFromMsgWrap_(wrap)) return true;
     }
   } catch (e) {}
@@ -175,54 +335,6 @@ function formatTime(ts) {
     pad2(jd.getHours()) + ":" + pad2(jd.getMinutes()) + ":" + pad2(jd.getSeconds());
 }
 
-// Find the original CMessageWrap by its server id.
-// svrNum is the double form of newmsgid (or of m_n64MesSvrID); aroundTime is a unix time at or after the message.
-function findOrigin(session, svrNum, aroundTime) {
-  if (!session) return null;
-  var mgr = msgMgr();
-  if (!mgr) return null;
-  var base = Math.max(0, Math.floor(Number(aroundTime) || 0));
-  var now = Math.floor(Date.now() / 1000);
-  var tries = [base + 1];
-  if (Math.abs(now - base) > 2) tries.push(now + 1);
-
-  // 1) recent messages of the session, newest first
-  try {
-    if (mgr.respondsToSelector_("GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount:")) {
-      var outPtr = 0;
-      var buf = null;
-      try {
-        var Data = classOrNull("NSMutableData");
-        if (Data) { buf = Data.dataWithLength_(16); if (buf) outPtr = buf.mutableBytes(); }
-      } catch (e) {}
-      for (var t = 0; t < tries.length; t++) {
-        var arr = mgr.GetMsgByCreateTime_FromID_FromCreateTime_Limit_LeftCount_(session, 0, tries[t], 120, outPtr);
-        if (arr && arr.length) {
-          for (var i = 0; i < arr.length; i++) {
-            var w = arr[i];
-            try {
-              if (Number(w.m_n64MesSvrID()) === svrNum) return w;
-            } catch (e) {}
-          }
-        }
-      }
-    }
-  } catch (e) {
-    logi("scan failed:", String(e));
-  }
-
-  // 2) direct lookup (exact only when the id fits in a double)
-  try {
-    if (mgr.respondsToSelector_("GetMsg:n64SvrID:")) {
-      var direct = mgr.GetMsg_n64SvrID_(session, svrNum);
-      if (direct) return direct;
-    }
-  } catch (e) {
-    logi("direct lookup failed:", String(e));
-  }
-  return null;
-}
-
 // ---- notice de-duplication (same idea as the NSMutableSet in 锤子助手, capped at 1000) ----
 var seenKeys = {};
 var seenOrder = [];
@@ -237,6 +349,7 @@ function alreadySeen(key) {
   return false;
 }
 
+// ---------------- revoke handler ----------------
 function handleRevoke(self, orig, arg) {
   if (!pref("antirevoke")) return orig();
   if (!arg) return orig();
@@ -270,9 +383,15 @@ function handleRevoke(self, orig, arg) {
   var revokeTime = safeNum(arg, "m_uiCreateTime");
   if (!revokeTime) revokeTime = Math.floor(Date.now() / 1000);
 
-  var origin = findOrigin(session, svrNum, revokeTime);
+  var mgr = workingMgr();
+  if (!mgr) {
+    logi("no real CMessageMgr yet (wrapper only), pass through; session=" + session + " newmsgid=" + msgidStr);
+    return orig();
+  }
+
+  var origin = lookupOrigin(mgr, session, svrNum, revokeTime);
   if (!origin) {
-    logi("original message not found, session=" + session + " newmsgid=" + msgidStr);
+    logi("original message not found, session=" + session + " newmsgid=" + msgidStr + " mgr=" + capturedVia);
     return orig();
   }
   try {
@@ -314,12 +433,7 @@ function handleRevoke(self, orig, arg) {
 
   try {
     var CW = classOrNull("CMessageWrap");
-    var mgr = msgMgr();
-    if (!CW || !mgr) return orig();
-    if (!mgr.respondsToSelector_("AddLocalMsg:MsgWrap:fixTime:NewMsgArriveNotify:")) {
-      logi("CMessageMgr has no AddLocalMsg:MsgWrap:fixTime:NewMsgArriveNotify:");
-      return orig();
-    }
+    if (!CW) return orig();
     var wrap = CW.alloc().initWithMsgType_(10000);
     if (!wrap) return orig();
     wrap.setM_nsFromUsr_(originSession);
@@ -327,8 +441,12 @@ function handleRevoke(self, orig, arg) {
     wrap.setM_nsContent_(text);
     wrap.setM_uiCreateTime_(originTime);
     wrap.setM_n64MesSvrID_(originSvr);
-    mgr.AddLocalMsg_MsgWrap_fixTime_NewMsgArriveNotify_(originSession, wrap, 0, 0);
-    logi("revoke blocked: " + displayName + " | " + (summary || "(no preview)"));
+    var used = insertNotice(mgr, originSession, wrap);
+    if (!used) {
+      logi("CMessageMgr has no AddLocalMsg, pass through");
+      return orig();
+    }
+    logi("revoke blocked via " + used + ": " + displayName + " | " + (summary || "(no preview)"));
     return 0; // swallow the original onRevokeMsg:
   } catch (e) {
     logi("insert notice failed:", String(e));
@@ -346,10 +464,11 @@ function handleLinkClick(self, orig, url, rect) {
         var session = str(wrap.m_nsFromUsr());
         var svr = Number(wrap.m_n64MesSvrID());
         var ct = Number(wrap.m_uiCreateTime()) || Math.floor(Date.now() / 1000);
-        var origin = findOrigin(session, svr, ct + 2);
+        var mgr = workingMgr();
+        var origin = mgr ? lookupOrigin(mgr, session, svr, ct + 2) : null;
         if (origin) {
           var del = self.delegate();
-          if (del && del.respondsToSelector_("returnToOriginalMsg:")) {
+          if (del && responds(del, "returnToOriginalMsg:")) {
             del.returnToOriginalMsg_(origin);
             return 0;
           }
@@ -360,6 +479,77 @@ function handleLinkClick(self, orig, url, rect) {
     logi("link click failed:", String(e));
   }
   return orig();
+}
+
+// ---------------- diagnostics ----------------
+function dumpClassMethods(name, max, re) {
+  try {
+    var C = classOrNull(name);
+    if (!C) { logi("probe: no class " + name); return; }
+    var d = str(C._shortMethodDescription());
+    if (re) d = filterLines(d, re);
+    chunkLog("probe methods " + name + " ", d.slice(0, max), 1400);
+  } catch (e) { logi("probe methods " + name + " err:", String(e)); }
+}
+
+function probe() {
+  try {
+    logi("---- probe v2.1 start ----");
+    dumpClassMethods("MMServiceWrapper", 5000, null);
+    dumpClassMethods("CMessageMgr", 9000, /GetMsg|AddLocal|AddMsg|InsertMsg|Revoke|MsgWrap|MainThread/);
+    dumpClassMethods("MMContext", 3500, /[Ss]ervice/);
+
+    try {
+      var ctx = cls("MMContext").currentContext();
+      if (ctx) chunkLog("probe ivars MMContext ", str(ctx._ivarDescription()).slice(0, 3000), 1400);
+    } catch (e) { logi("probe ctx ivars err:", String(e)); }
+
+    var w = wrapper();
+    if (w) {
+      logi("probe wrapper:", String(w));
+      try { chunkLog("probe ivars wrapper ", str(w._ivarDescription()).slice(0, 2500), 1400); } catch (e) { logi("probe wrapper ivars err:", String(e)); }
+      var cands = ["GetMsg:n64SvrID:", "GetMsg:LocalID:", "GetMsgByCreateTimeFromDB:FromID:FromCreateTime:ToCreateTime:Limit:LeftCount:",
+        "GetMsgByCreateTimeDescending:startTime:endTime:types:offset:limit:", "AddLocalMsg:MsgWrap:fixTime:NewMsgArriveNotify:", "AddLocalMsg:MsgWrap:"];
+      for (var i = 0; i < cands.length; i++) {
+        var c = cands[i];
+        logi("probe sel[" + c + "] wrapper.responds=" + responds(w, c) + " CMessageMgr.instances=" + instancesRespond("CMessageMgr", c));
+      }
+      for (var j = 0; j < UNWRAP_GETTERS.length; j++) {
+        var g = UNWRAP_GETTERS[j];
+        try {
+          if (w.respondsToSelector_(g)) {
+            var r = w.call(g);
+            logi("probe wrapper." + g + "() = " + String(r));
+          }
+        } catch (e) {}
+      }
+      try {
+        if (w.respondsToSelector_("forwardingTargetForSelector:")) {
+          var ft = w.forwardingTargetForSelector_("description");
+          logi("probe wrapper forwardingTargetForSelector(description) = " + String(ft));
+        }
+      } catch (e) { logi("probe fts err:", String(e)); }
+    } else {
+      logi("probe: wrapper() is null");
+    }
+
+    logi("probe SettingUtil.getCurUsrName = " + safeCall(classOrNull("SettingUtil"), "getCurUsrName"));
+    logi("probe CMessageWrap.isSenderFromMsgWrap: = " + responds(classOrNull("CMessageWrap"), "isSenderFromMsgWrap:"));
+    logi("---- probe v2.1 end ----");
+  } catch (e) {
+    logi("probe failed:", String(e));
+  }
+}
+
+// ---------------- install ----------------
+function hookCapture(clsName, sel) {
+  try {
+    var ok = hook(clsName, sel, function (self, orig) {
+      try { captureMgr(self, clsName + " " + sel); } catch (e) {}
+      return orig();
+    });
+    return ok;
+  } catch (e) { return false; }
 }
 
 function install() {
@@ -373,7 +563,14 @@ function install() {
   try {
     if (hook("SystemMessageCellView", "onLinkClicked:withRect:", handleLinkClick)) ok++;
   } catch (e) { logi("hook SystemMessageCellView failed:", String(e)); }
-  logi("WeChat Lite v2.0 installed, hooks=" + ok);
+
+  // capture the real CMessageMgr instance: WeChat calls these on it, so `self` is the service behind the wrapper
+  var cap = 0;
+  var captures = ["AddMsg:MsgWrap:", "AsyncOnAddMsg:MsgWrap:", "AsyncOnAddMsgForSession:MsgWrap:NewMsgArriveNotify:",
+    "MainThreadNotifyToExt:", "OnSendMessageSuccess:", "AddEmoticonMsg:MsgWrap:"];
+  for (var i = 0; i < captures.length; i++) if (hookCapture("CMessageMgr", captures[i])) cap++;
+  logi("WeChat Lite v2.1 installed, hooks=" + ok + ", capture hooks=" + cap);
+  after(2.5, probe);
 }
 
 install();
