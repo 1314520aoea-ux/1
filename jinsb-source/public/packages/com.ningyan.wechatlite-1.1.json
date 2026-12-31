@@ -1,0 +1,18 @@
+{
+ "id": "com.ningyan.wechatlite",
+ "name": "WeChat Lite",
+ "version": "1.1",
+ "author": "默默",
+ "section": "Apps",
+ "app": "com.tencent.xin",
+ "description": "消息防撤回（参考锤子助手功能，用 jinsb JS 重写）。",
+ "prefs": [
+  {
+   "key": "antirevoke",
+   "title": "消息防撤回",
+   "kind": "switch",
+   "default": true
+  }
+ ],
+ "script": "// WeChat Lite v1.1 - anti-revoke via hook() (always() crashed WeChat on launch).\nlet installed=false;\nfunction apply(){\n  if(installed) return;\n  try{\n    hook(\"MessageRevokeMgr\",\"onRevokeMsg:\",function(orig,self,arg){\n      log(\"WeChat Lite: revoke blocked\");\n      return undefined;\n    });\n    installed=true;\n    log(\"WeChat Lite anti-revoke on (hook)\");\n  }catch(e){ log(\"WeChat Lite: hook failed\",String(e)); }\n}\napply();\n"
+}
