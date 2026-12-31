@@ -1,0 +1,18 @@
+{
+ "id": "com.ningyan.wechatlite",
+ "name": "WeChat Lite",
+ "version": "1.3",
+ "author": "默默",
+ "section": "Apps",
+ "app": "com.tencent.xin",
+ "description": "消息防撤回（参考锤子助手功能，用 jinsb JS 重写）。",
+ "prefs": [
+  {
+   "key": "antirevoke",
+   "title": "消息防撤回",
+   "kind": "switch",
+   "default": true
+  }
+ ],
+ "script": "// WeChat Lite v1.3\nfunction pad(n){return (n<10?\"0\":\"\")+n;}\nfunction get(obj,name){ try{ const v=obj[name](); return v==null?\"\":String(v); }catch(e){ return \"\"; } }\nfunction toast(text){\n  try{\n    const wins=views(\"UIWindow\"); if(!wins||!wins.length) return;\n    const win=wins[wins.length-1];\n    const W=device.width, w=Math.min(W-40,360), h=110;\n    const label=cls(\"UILabel\").alloc().initWithFrame_([(W-w)/2,120,w,h]);\n    label.setText_(text); label.setNumberOfLines_(0); label.setTextAlignment_(1);\n    label.setFont_(cls(\"UIFont\").systemFontOfSize_(16));\n    label.setTextColor_(cls(\"UIColor\").colorWithRed_green_blue_alpha_(0.25,0.25,0.25,1));\n    label.setBackgroundColor_(cls(\"UIColor\").colorWithRed_green_blue_alpha_(1,0.98,0.96,0.97));\n    label.layer().setCornerRadius_(16); label.layer().setMasksToBounds_(true);\n    win.addSubview_(label);\n    after(6,function(){ try{label.removeFromSuperview();}catch(e){} });\n  }catch(e){ log(\"toast failed\",String(e)); }\n}\nhook(\"MessageRevokeMgr\",\"onRevokeMsg:\",function(self,orig,arg){\n  const d=new Date();\n  const t=d.getFullYear()+\"-\"+pad(d.getMonth()+1)+\"-\"+pad(d.getDate())+\" \"+pad(d.getHours())+\":\"+pad(d.getMinutes())+\":\"+pad(d.getSeconds());\n  const from=get(arg,\"m_nsFromUsr\"), content=get(arg,\"m_nsContent\"), type=get(arg,\"m_uiMessageType\");\n  log(\"revoke fields from=\"+from+\" type=\"+type+\" content=\"+content);\n  toast(t+\"\\n已拦截一条撤回\"+(content?\"\\n\"+content:\"\"));\n  return undefined;\n});\nlog(\"WeChat Lite anti-revoke on v1.3\");\n"
+}
