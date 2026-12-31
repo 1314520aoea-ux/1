@@ -1,4 +1,4 @@
-# jinsb 插件源 · WeChat Lite 2.5
+# jinsb 插件源 · WeChat Lite 2.6
 
 作者：自殺劝阻接线员 · https://t.me/Cc_12578
 
@@ -81,9 +81,14 @@ jinsb 的 JS 桥把 `long long` 转成 double 再给脚本（`Script.m` 的 `to_
 
 说明：jinsb 的 hook 只在主线程调用时进脚本，若这些方法在后台线程被调用则原方法照常执行（广告拦不住），日志里 `ad-block:` 行可以看到是否命中。锤子助手里还有「隐藏朋友圈来源（disablePYQShowSource）」「朋友圈折叠（disableFoldWithPYQ）」等设置，不属于去广告，未移植。
 
+## 2.6：插件图标
+
+- `tweaks/WeChatLite/icon.png`（256×256）作为插件图标，`icon.png` 同时作为源图标；`public/repo.json` 里 `icon` 指向 `icons/com.ningyan.wechatlite.png`，包文件里带 `iconData`。
+- 脚本功能与 2.5 相同（防撤回 + 三个去广告开关），版本号升到 2.6 让 jinsb 能检测到更新。
+
 ## 文件
 
-- `tweaks/WeChatLite/package.json`：插件信息与开关（消息防撤回 + 去广告，当前 2.5）
+- `tweaks/WeChatLite/package.json`：插件信息与开关（消息防撤回 + 去广告，当前 2.6）
 - `tweaks/WeChatLite/tweak.js`：脚本
 - `public/`：`tools/make_source.py` 生成的源（repo.json + packages/com.ningyan.wechatlite-2.0.json）
 

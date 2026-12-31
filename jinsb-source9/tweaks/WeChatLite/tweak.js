@@ -1,4 +1,4 @@
-// WeChat Lite v2.5 - anti-revoke + ad block for 微信 (jinsb script tweak), ported from 锤子助手 3.0.5 (WeChatTweak.dylib).
+// WeChat Lite v2.6 - anti-revoke + ad block for 微信 (jinsb script tweak), ported from 锤子助手 3.0.5 (WeChatTweak.dylib).
 //
 // v2.0 -> v2.1, from the jinsb log of the device:
 //   * -[MessageRevokeMgr onRevokeMsg:] and -[MessageBatchRevokeMgr onRevokeMsg:] hook fine, but
@@ -551,7 +551,7 @@ function dumpClassMethods(name, max, re) {
 
 function probe() {
   try {
-    logi("---- probe v2.5 start ----");
+    logi("---- probe v2.6 start ----");
     dumpClassMethods("MMServiceWrapper", 5000, null);
     dumpClassMethods("CMessageMgr", 9000, /GetMsg|AddLocal|AddMsg|InsertMsg|Revoke|MsgWrap|MainThread/);
     dumpClassMethods("MMContext", 3500, /[Ss]ervice/);
@@ -592,7 +592,7 @@ function probe() {
 
     logi("probe SettingUtil.getCurUsrName = " + safeCall(classOrNull("SettingUtil"), "getCurUsrName"));
     logi("probe CMessageWrap.isSenderFromMsgWrap: = " + responds(classOrNull("CMessageWrap"), "isSenderFromMsgWrap:"));
-    logi("---- probe v2.5 end ----");
+    logi("---- probe v2.6 end ----");
   } catch (e) {
     logi("probe failed:", String(e));
   }
@@ -672,7 +672,7 @@ function install() {
     "MainThreadNotifyToExt:", "OnSendMessageSuccess:", "AddEmoticonMsg:MsgWrap:"];
   for (var i = 0; i < captures.length; i++) if (hookCapture("CMessageMgr", captures[i])) cap++;
   var ad = hookAdBlock();
-  logi("WeChat Lite v2.5 installed, hooks=" + ok + ", capture hooks=" + cap + ", ad hooks=" + ad);
+  logi("WeChat Lite v2.6 installed, hooks=" + ok + ", capture hooks=" + cap + ", ad hooks=" + ad);
   after(2.5, probe);
 }
 
