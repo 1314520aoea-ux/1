@@ -1,0 +1,18 @@
+{
+ "id": "com.ningyan.wechatlite",
+ "name": "WeChat Lite",
+ "version": "1.5",
+ "author": "默默",
+ "section": "Apps",
+ "app": "com.tencent.xin",
+ "description": "消息防撤回（参考锤子助手功能，用 jinsb JS 重写）。",
+ "prefs": [
+  {
+   "key": "antirevoke",
+   "title": "消息防撤回",
+   "kind": "switch",
+   "default": true
+  }
+ ],
+ "script": "// WeChat Lite v1.5\nfunction pad(n){return (n<10?\"0\":\"\")+n;}\nfunction get(o,n){try{const v=o[n]();return v==null?\"\":String(v);}catch(e){return \"\";}}\nfunction toast(lines){\n  try{\n    const wins=views(\"UIWindow\"); if(!wins||!wins.length) return;\n    const win=wins[wins.length-1]; const W=device.width,w=Math.min(W-40,360),h=118;\n    const box=cls(\"UIView\").alloc().initWithFrame_([(W-w)/2,120,w,h]);\n    box.setBackgroundColor_(cls(\"UIColor\").colorWithRed_green_blue_alpha_(1,0.98,0.96,0.97));\n    box.layer().setCornerRadius_(16); box.layer().setMasksToBounds_(true);\n    lines.forEach(function(L,i){\n      const lab=cls(\"UILabel\").alloc().initWithFrame_([12,8+i*34,w-24,32]);\n      lab.setText_(L.text); lab.setTextAlignment_(1);\n      lab.setFont_(cls(\"UIFont\").systemFontOfSize_(i==0?19:16));\n      lab.setTextColor_(L.green?cls(\"UIColor\").colorWithRed_green_blue_alpha_(0.35,0.8,0.1,1):cls(\"UIColor\").colorWithRed_green_blue_alpha_(0.4,0.4,0.4,1));\n      box.addSubview_(lab);\n    });\n    win.addSubview_(box);\n    after(6,function(){try{box.removeFromSuperview();}catch(e){}});\n  }catch(e){log(\"toast failed\",String(e));}\n}\nhook(\"MessageRevokeMgr\",\"onRevokeMsg:\",function(self,orig,arg){\n  const d=new Date();\n  const t=d.getFullYear()+\"-\"+pad(d.getMonth()+1)+\"-\"+pad(d.getDate())+\" \"+pad(d.getHours())+\":\"+pad(d.getMinutes())+\":\"+pad(d.getSeconds());\n  const content=get(arg,\"m_nsContent\");\n  let name=\"对方\";\n  const m=content.match(/CDATA\\[\"([^\"]+)\"/); if(m) name=m[1];\n  let origText=\"\";\n  try{\n    const sm=content.match(/<session>([^<]+)<\\/session>/), im=content.match(/<msgid>(\\d+)<\\/msgid>/);\n    const ctx=self.valueForKey_(\"m_context\");\n    const mgr=ctx.getService_(cls(\"CMessageMgr\"));\n    log(\"mgr=\"+String(mgr)+\" session=\"+(sm?sm[1]:\"\")+\" msgid=\"+(im?im[1]:\"\"));\n    if(mgr&&sm&&im){\n      const wrap=mgr.call(\"GetMsg:n64SvrID:\",sm[1],Number(im[1]));\n      log(\"orig wrap=\"+String(wrap&&wrap.description?wrap.description():wrap).slice(0,500));\n      if(wrap) origText=get(wrap,\"m_nsContent\");\n    }\n  }catch(e){ log(\"lookup failed\",String(e)); }\n  const lines=[{text:t,green:true},{text:\"已拦截\\\"\"+name+\"\\\"的撤回\"}];\n  if(origText) lines.push({text:\"\\\"\"+origText.slice(0,60)+\"\\\"\"});\n  toast(lines);\n  return undefined;\n});\nlog(\"WeChat Lite anti-revoke on v1.5\");\n"
+}
