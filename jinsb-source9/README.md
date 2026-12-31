@@ -46,9 +46,18 @@ jinsb 的 JS 桥把 `long long` 转成 double 再给脚本（`Script.m` 的 `to_
 - **插提示**：`AddLocalMsg:MsgWrap:fixTime:NewMsgArriveNotify:`，没有就退回 `AddLocalMsg:MsgWrap:`。
 - **诊断 probe**：启动 2.5 秒后往日志写一次 `probe v2.1 ...` 段，包含 `MMServiceWrapper` 的方法表、`CMessageMgr` 的 GetMsg/AddMsg/AddLocal 方法表、`MMContext` 的 service 相关方法、`MMContext` 和 wrapper 的 ivar、候选 getter 返回值、`SettingUtil.getCurUsrName` 等，方便下一轮只凭日志继续调。
 
+## 2.2 相对 2.1 的改动（真机验证后）
+
+2.1 已经能拦住撤回，但真机出现两个问题，2.2 修掉：
+
+1. **提示出现两条**：一条有原文、一条「无预览」。原因：微信对同一条撤回会先后调用 `-[MessageRevokeMgr onRevokeMsg:]` 和 `-[MessageBatchRevokeMgr onRevokeMsg:]`；第二次查找原消息时，刚插入的提示（类型 10000、`m_n64MesSvrID` 与原文相同）被当成原消息命中，摘要为空，去重键也不一样，于是又插了一条。
+   2.2：扫描结果跳过 `m_uiMessageType == 10000` 的本地提示消息；第二次调用会命中同一条原消息，被去重拦下（日志 `duplicate revoke notice skipped`），仍然吞掉撤回。
+2. **提示在原消息上面**：jinsb 的 JS 桥把 int64 转成 double，提示的 `m_n64MesSvrID` 是四舍五入后的值（略小于原文 svrID），同 `createTime` 时排序跑到原文上面。
+   2.2：提示的 `m_uiCreateTime` 设为原文 `createTime + 1`，排到原消息下方；`m_n64MesSvrID` 仍保留四舍五入值，供点提示跳回原消息时比对。
+
 ## 文件
 
-- `tweaks/WeChatLite/package.json`：插件信息与开关（消息防撤回，当前 2.1）
+- `tweaks/WeChatLite/package.json`：插件信息与开关（消息防撤回，当前 2.2）
 - `tweaks/WeChatLite/tweak.js`：脚本
 - `public/`：`tools/make_source.py` 生成的源（repo.json + packages/com.ningyan.wechatlite-2.0.json）
 

@@ -1,11 +1,11 @@
 {
  "id": "com.ningyan.wechatlite",
  "name": "WeChat Lite",
- "version": "2.1",
+ "version": "2.2",
  "author": "默默",
  "section": "Apps",
  "app": "com.tencent.xin",
- "description": "消息防撤回：按锤子助手 3.0.5 的撤回拦截流程重写；2.1 适配 MMServiceWrapper 与当前微信的 CMessageMgr 方法（GetMsgByCreateTimeFromDB / GetMsgByCreateTimeDescending / AddLocalMsg）。",
+ "description": "消息防撤回：按锤子助手 3.0.5 的撤回拦截流程重写；2.2 修复重复提示（MessageRevokeMgr 与 MessageBatchRevokeMgr 各触发一次）并把提示排到原消息下方。",
  "prefs": [
   {
    "key": "antirevoke",
