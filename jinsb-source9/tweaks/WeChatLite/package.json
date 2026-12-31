@@ -1,11 +1,11 @@
 {
  "id": "com.ningyan.wechatlite",
  "name": "WeChat Lite",
- "version": "2.3",
+ "version": "2.4",
  "author": "自殺劝阻接线员 (https://t.me/Cc_12578)",
  "section": "Apps",
  "app": "com.tencent.xin",
- "description": "消息防撤回：按锤子助手 3.0.5 的撤回拦截流程重写；2.3 每条撤回只留一条提示，提示排到原消息下方，深色模式提示文字自动调亮。作者：自殺劝阻接线员 https://t.me/Cc_12578",
+ "description": "消息防撤回：按锤子助手 3.0.5 的撤回拦截流程重写；2.4 每条撤回只留一条提示（排在原消息下方）、深色模式提示文字调亮，并记录/恢复被微信改动的原消息状态。作者：自殺劝阻接线员 https://t.me/Cc_12578",
  "prefs": [
   {
    "key": "antirevoke",

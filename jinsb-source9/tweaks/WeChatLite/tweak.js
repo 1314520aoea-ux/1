@@ -1,4 +1,4 @@
-// WeChat Lite v2.3 - anti-revoke for 微信 (jinsb script tweak), ported from 锤子助手 3.0.5 (WeChatTweak.dylib).
+// WeChat Lite v2.4 - anti-revoke for 微信 (jinsb script tweak), ported from 锤子助手 3.0.5 (WeChatTweak.dylib).
 //
 // v2.0 -> v2.1, from the jinsb log of the device:
 //   * -[MessageRevokeMgr onRevokeMsg:] and -[MessageBatchRevokeMgr onRevokeMsg:] hook fine, but
@@ -452,7 +452,7 @@ function handleRevoke(self, orig, arg) {
   var summary = contentSummary(origin);
   var originTime = safeNum(origin, "m_uiCreateTime");
   var timeStr = formatTime(originTime);
-  var linkColor = isDarkMode() ? "#8FA8D0" : "#66789E";
+  var linkColor = isDarkMode() ? "#A8C2F0" : "#66789E";
   var text;
   if (summary) {
     text = "<_wc_custom_link_ color=\"" + linkColor + "\" href=\"weixin://showMsg\">" + timeStr +
@@ -463,6 +463,10 @@ function handleRevoke(self, orig, arg) {
   }
 
   var originSvr = safeNum(origin, "m_n64MesSvrID");
+
+  var oStatus = safeNum(origin, "m_uiStatus");
+  var oType = safeNum(origin, "m_uiMessageType");
+  var oContent = safeCall(origin, "m_nsContent");
 
   try {
     var CW = classOrNull("CMessageWrap");
@@ -483,7 +487,23 @@ function handleRevoke(self, orig, arg) {
       return orig();
     }
     logi("revoke blocked via " + used + ": " + displayName + " | " + (summary || "(no preview)") +
-      " (ct=" + safeNum(wrap, "m_uiCreateTime") + " lid=" + safeNum(wrap, "m_uiMesLocalID") + ")");
+      " (ct=" + safeNum(wrap, "m_uiCreateTime") + " lid=" + safeNum(wrap, "m_uiMesLocalID") +
+      " ntype=" + safeNum(wrap, "m_uiMessageType") + ")");
+    // did WeChat mark the original message as recalled while adding the notice?
+    try {
+      var aStatus = safeNum(origin, "m_uiStatus");
+      var aType = safeNum(origin, "m_uiMessageType");
+      var aContent = safeCall(origin, "m_nsContent");
+      if (aStatus !== oStatus || aType !== oType || aContent !== oContent) {
+        logi("origin changed after insert: status " + oStatus + "->" + aStatus + " type " + oType + "->" + aType +
+          " contentLen " + oContent.length + "->" + aContent.length);
+        if (aStatus !== oStatus) { try { origin.setM_uiStatus_(oStatus); } catch (e1) {} }
+        if (aType !== oType) { try { origin.setM_uiMessageType_(oType); } catch (e2) {} }
+        if (aContent !== oContent) { try { origin.setM_nsContent_(oContent); } catch (e3) {} }
+      } else {
+        logi("origin unchanged after insert (status " + oStatus + ", type " + oType + ", len " + oContent.length + ")");
+      }
+    } catch (e0) {}
     return 0; // swallow the original onRevokeMsg:
   } catch (e) {
     logi("insert notice failed:", String(e));
@@ -531,7 +551,7 @@ function dumpClassMethods(name, max, re) {
 
 function probe() {
   try {
-    logi("---- probe v2.3 start ----");
+    logi("---- probe v2.4 start ----");
     dumpClassMethods("MMServiceWrapper", 5000, null);
     dumpClassMethods("CMessageMgr", 9000, /GetMsg|AddLocal|AddMsg|InsertMsg|Revoke|MsgWrap|MainThread/);
     dumpClassMethods("MMContext", 3500, /[Ss]ervice/);
@@ -572,7 +592,7 @@ function probe() {
 
     logi("probe SettingUtil.getCurUsrName = " + safeCall(classOrNull("SettingUtil"), "getCurUsrName"));
     logi("probe CMessageWrap.isSenderFromMsgWrap: = " + responds(classOrNull("CMessageWrap"), "isSenderFromMsgWrap:"));
-    logi("---- probe v2.3 end ----");
+    logi("---- probe v2.4 end ----");
   } catch (e) {
     logi("probe failed:", String(e));
   }
@@ -606,7 +626,7 @@ function install() {
   var captures = ["AddMsg:MsgWrap:", "AsyncOnAddMsg:MsgWrap:", "AsyncOnAddMsgForSession:MsgWrap:NewMsgArriveNotify:",
     "MainThreadNotifyToExt:", "OnSendMessageSuccess:", "AddEmoticonMsg:MsgWrap:"];
   for (var i = 0; i < captures.length; i++) if (hookCapture("CMessageMgr", captures[i])) cap++;
-  logi("WeChat Lite v2.3 installed, hooks=" + ok + ", capture hooks=" + cap);
+  logi("WeChat Lite v2.4 installed, hooks=" + ok + ", capture hooks=" + cap);
   after(2.5, probe);
 }
 

@@ -5,13 +5,13 @@
   {
    "id": "com.ningyan.wechatlite",
    "name": "WeChat Lite",
-   "version": "2.3",
+   "version": "2.4",
    "author": "自殺劝阻接线员 (https://t.me/Cc_12578)",
-   "description": "消息防撤回：按锤子助手 3.0.5 的撤回拦截流程重写；2.3 每条撤回只留一条提示，提示排到原消息下方，深色模式提示文字自动调亮。作者：自殺劝阻接线员 https://t.me/Cc_12578",
+   "description": "消息防撤回：按锤子助手 3.0.5 的撤回拦截流程重写；2.4 每条撤回只留一条提示（排在原消息下方）、深色模式提示文字调亮，并记录/恢复被微信改动的原消息状态。作者：自殺劝阻接线员 https://t.me/Cc_12578",
    "section": "Apps",
    "app": "com.tencent.xin",
-   "file": "packages/com.ningyan.wechatlite-2.3.json",
-   "sha256": "8839a3e91cc4d0ac83f921d895cfc788584e31747b301b7ec7810ad1c9567aed"
+   "file": "packages/com.ningyan.wechatlite-2.4.json",
+   "sha256": "b8e5038308c6f23b7f4fb918cfaa6e4d1dc4ecfc4ae69615b29323bd7c101dd3"
   }
  ]
 }

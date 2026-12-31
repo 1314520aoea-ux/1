@@ -1,4 +1,4 @@
-# jinsb 插件源 · WeChat Lite 2.3
+# jinsb 插件源 · WeChat Lite 2.4
 
 作者：自殺劝阻接线员 · https://t.me/Cc_12578
 
@@ -63,9 +63,15 @@ jinsb 的 JS 桥把 `long long` 转成 double 再给脚本（`Script.m` 的 `to_
 - **深色模式提示文字调亮**：`<_wc_custom_link_>` 的 `color` 在深色模式下用 `#8FA8D0`，浅色模式仍用锤子助手的 `#66789E`（通过窗口 `traitCollection.userInterfaceStyle` 判断）。
 - 作者：**自殺劝阻接线员** · https://t.me/Cc_12578
 
+## 2.4 相对 2.3 的改动
+
+- 深色模式提示文字颜色再调亮为 `#A8C2F0`（浅色模式仍是 `#66789E`）。
+- 插入提示后检查原消息的 `m_uiStatus` / `m_uiMessageType` / `m_nsContent` 是否被微信改动：改了就在日志里记下 `origin changed after insert: ...` 并恢复原值；没改则记 `origin unchanged after insert (status ..., type ..., len ...)`。
+- 说明：之前「深色模式气泡变白、文字看不见」是替换深色图标导致的，换回原图标即恢复，与本插件无关。
+
 ## 文件
 
-- `tweaks/WeChatLite/package.json`：插件信息与开关（消息防撤回，当前 2.3）
+- `tweaks/WeChatLite/package.json`：插件信息与开关（消息防撤回，当前 2.4）
 - `tweaks/WeChatLite/tweak.js`：脚本
 - `public/`：`tools/make_source.py` 生成的源（repo.json + packages/com.ningyan.wechatlite-2.0.json）
 
