@@ -1,0 +1,17 @@
+{
+ "name": "宁宴的插件源",
+ "description": "jinsb 应用插件",
+ "packages": [
+  {
+   "id": "com.ningyan.wechatlite",
+   "name": "WeChat Lite",
+   "version": "1.1",
+   "author": "默默",
+   "description": "消息防撤回（参考锤子助手功能，用 jinsb JS 重写）。",
+   "section": "Apps",
+   "app": "com.tencent.xin",
+   "file": "packages/com.ningyan.wechatlite-1.1.json",
+   "sha256": "5f61a6bb85e3773d1c43983dd558aa1d12d3f046934927f63bad443540a58c92"
+  }
+ ]
+}
