@@ -1,4 +1,4 @@
-// Notisland（灵动岛通知）1.4：用灵动岛自己的元素把通知显示在灵动岛上。
+// Notisland（灵动岛通知）1.5：用灵动岛自己的元素把通知显示在灵动岛上。
 //
 //  * -[SBNotificationBannerDestination presentableWillAppearAsBanner:] 说有横幅要来：它的请求里带应用、标题和正文。
 //    横幅留着但隐藏（alpha 0、无阴影、无背景）。
@@ -22,7 +22,8 @@
 //   改为重新弹出普通横幅（_postNotificationRequest:modal:NO），等横幅出现后调
 //   -[NCNotificationViewController presentLongLookAnimated:trigger:completion:] 展开，卡片里就是微信自己的操作（含「回复」输入框）。
 //   modal 展开只作兜底。
-const VERSION = "1.4";
+// 1.5：过渡更自然——长按后重新弹出的横幅隐藏（不闪一下横幅），灵动岛元素保留到长按卡片真正出现（longLookWillPresent）才收起。
+const VERSION = "1.5";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -264,16 +265,33 @@ function bannerRead(r, vc, land, hookMs) {
     after(1.2, () => natRelease(p, "1.2 秒时"));
 }
 
+// 长按后重新弹出的横幅：隐藏它的视图，并盯一会儿防止 SpringBoard 的出场动画把透明度又改回去
+function hideBannerForLongLook(p, vc) {
+    const view = viewOf(vc), pv = viewOf(p);
+    const at = [0.05, 0.15, 0.35, 0.7, 1.2, 1.8];
+    function hideAgain(n) {
+        for (const v of [view, pv]) {
+            if (!v) continue;
+            const al = Q(v, "alpha");
+            if (typeof al === "number" && al > 0.01) Q(v, "setAlpha:", 0);
+        }
+        if (n < at.length) after(at[n], () => hideAgain(n + 1));
+    }
+    hideAgain(0);
+}
+
 // in the hook (SpringBoard waits for it): only what hides the banner. Everything else after it
 function bannerWillAppear(dest, p) {
     nat.dest = dest;
-    if (nat.passThrough && now() < nat.passThrough) {   // 长按后重新弹出的那条横幅：原样放行，再把它展开成长按卡片
+    if (nat.passThrough && now() < nat.passThrough) {   // 长按后重新弹出的横幅：留着但隐藏，只让长按卡片动画出现
         nat.passThrough = 0;
         say("横幅放行（长按展开系统通知）");
         if (nat.wantLongLook) {
             nat.wantLongLook = false;
-            nat.passVC = controllerOf(p);
-            after(0.25, () => natPresentLongLook(nat.passVC));
+            const vc = controllerOf(p);
+            nat.passVC = vc;
+            hideBannerForLongLook(p, vc);
+            after(0.25, () => natPresentLongLook(vc));
         }
         return;
     }
@@ -316,6 +334,13 @@ function longLookWillPresent() {                                // pulled down: 
         const r = recFor(owner);
         say("长按下拉: 显示系统横幅");
         nat.sawLongLook = true;
+        if (nat.longPressing) {                        // 长按触发的卡片：卡片出现这一刻再收起灵动岛元素
+            nat.longPressing = false;
+            say("长按: 卡片已出现，收起灵动岛元素");
+            nativeHide("长按展开");
+            owner = null;
+            return;
+        }
         if (r) stockRestore(r, "long look");
         if (owner) { natBannerGone(owner, "长按下拉"); owner = null; }
     });
@@ -329,7 +354,7 @@ const nat = {
     lastAt: 0, src: null, badge: null, av: null, avS: null, avB: null, avRound: 0,
     holdUntil: 0, last: null, reason: null, reasonsLogged: false,
     host: null, registering: false, reopens: 0, reopening: false,
-    dest: null, passThrough: 0, wantLongLook: false, sawLongLook: false, passVC: null,
+    dest: null, passThrough: 0, wantLongLook: false, sawLongLook: false, passVC: null, longPressing: false,
 };
 const fmtW = [0, 0, 0];
 
@@ -801,12 +826,17 @@ function natLongPressed(eid) {
     say(`元素被长按 (${eid}, 模式 ${natMode()}): ${own ? "展开系统通知卡片（可回复）" : "无通知，仅收起"}`);
     if (!own) { nativeHide("长按"); return; }
     const req = Q(own, "notificationRequest") || Q(controllerOf(own), "notificationRequest");
-    nativeHide("长按");
-    owner = null;
-    if (!req || !dest) { say("长按: 没有通知请求，改为打开应用"); natDefaultAction(own); return; }
+    if (!req || !dest) { say("长按: 没有通知请求，改为打开应用"); nativeHide("长按"); owner = null; natDefaultAction(own); return; }
     nat.passThrough = now() + 8;
     nat.wantLongLook = true;
     nat.sawLongLook = false;
+    nat.longPressing = true;
+    // 卡片 1.2 秒内没出现：收起元素并记日志
+    after(1.2, () => {
+        if (!nat.longPressing) return;
+        nat.longPressing = false;
+        if (nat.assert) { nativeHide("长按超时"); owner = null; say("长按: 卡片 1.2 秒内未出现，收起元素"); }
+    });
     let how = "";
     try {
         if (has(dest, "_postNotificationRequest:modal:completion:")) {
@@ -818,7 +848,10 @@ function natLongPressed(eid) {
     } catch (e) { say(`长按: 请求失败 ${e}`); }
     if (how) { say(`长按: 重新弹出通知 (${how})`); return; }
     // 兜底：1.3 的 modal 展开（卡片不带操作按钮）
+    nat.longPressing = false;
     nat.wantLongLook = false;
+    nativeHide("长按");
+    owner = null;
     try {
         if (has(dest, "presentModalBannerAndExpandForNotificationRequest:")) {
             if (T(dest, "presentModalBannerAndExpandForNotificationRequest:", req) !== FAIL) {
