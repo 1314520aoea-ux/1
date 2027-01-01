@@ -1,4 +1,4 @@
-// Notisland（灵动岛通知）1.2：用灵动岛自己的元素把通知显示在灵动岛上。
+// Notisland（灵动岛通知）1.3：用灵动岛自己的元素把通知显示在灵动岛上。
 //
 //  * -[SBNotificationBannerDestination presentableWillAppearAsBanner:] 说有横幅要来：它的请求里带应用、标题和正文。
 //    横幅留着但隐藏（alpha 0、无阴影、无背景）。
@@ -16,7 +16,9 @@
 //   1.2 只把「本插件元素所在宿主」的提醒时长改为 显示时长 + 2 秒（其他系统提醒保持原样），布局原因沿用宿主自己的 client(1)；
 //   保活重注册最多一次，避免反复弹出。
 // 1.1：布局原因改选不会被自动收回的值、断言失效对象修正、提前收起时重新请求展开、界面/提示/日志汉化。
-const VERSION = "1.2";
+// 1.3：长按灵动岛里的通知（- [SAUIElementViewController handleElementLongPress:]）→ 收起元素，让系统重新弹出这条通知并
+//   展开成长按卡片，卡片里的操作是微信自己的（有「回复」输入框就能直接回复）；卡片出现期间横幅原样放行。
+const VERSION = "1.3";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -260,6 +262,12 @@ function bannerRead(r, vc, land, hookMs) {
 
 // in the hook (SpringBoard waits for it): only what hides the banner. Everything else after it
 function bannerWillAppear(dest, p) {
+    nat.dest = dest;
+    if (nat.passThrough && now() < nat.passThrough) {   // 长按后系统重新弹出的那条横幅：原样放行，让长按卡片自己显示
+        nat.passThrough = 0;
+        say("横幅放行（长按展开系统通知）");
+        return;
+    }
     const t0 = now(), vc = controllerOf(p), view = viewOf(vc), pv = viewOf(p);
     let land = false;
     if (view) {
@@ -311,6 +319,7 @@ const nat = {
     lastAt: 0, src: null, badge: null, av: null, avS: null, avB: null, avRound: 0,
     holdUntil: 0, last: null, reason: null, reasonsLogged: false,
     host: null, registering: false, reopens: 0, reopening: false,
+    dest: null, passThrough: 0,
 };
 const fmtW = [0, 0, 0];
 
@@ -776,6 +785,34 @@ function natTapped(eid) {
     if (bid) natOpenApp(bid);
 }
 
+// 长按元素：收起灵动岛元素，让系统重新弹出这条通知并展开成长按卡片（卡片里的操作是微信自己的，含回复输入框）
+function natLongPressed(eid) {
+    const own = nat.owner, dest = nat.dest;
+    say(`元素被长按 (${eid}, 模式 ${natMode()}): ${own ? "展开系统通知卡片" : "无通知，仅收起"}`);
+    if (!own) { nativeHide("长按"); return; }
+    const req = Q(own, "notificationRequest") || Q(controllerOf(own), "notificationRequest");
+    nativeHide("长按");
+    owner = null;
+    if (!req || !dest) { say("长按: 没有通知请求，改为打开应用"); natDefaultAction(own); return; }
+    nat.passThrough = now() + 8;
+    let how = "";
+    try {
+        if (has(dest, "presentModalBannerAndExpandForNotificationRequest:")) {
+            if (T(dest, "presentModalBannerAndExpandForNotificationRequest:", req) !== FAIL) how = "presentModalBannerAndExpandForNotificationRequest:";
+        }
+        if (!how && has(dest, "_postNotificationRequest:modal:completion:")) {
+            if (T(dest, "_postNotificationRequest:modal:completion:", req, true, null) !== FAIL) how = "_postNotificationRequest:modal:completion:";
+        }
+        if (!how && has(dest, "postNotificationRequest:")) {
+            if (T(dest, "postNotificationRequest:", req) !== FAIL) how = "postNotificationRequest:";
+        }
+    } catch (e) { say(`长按: 请求失败 ${e}`); }
+    if (how) { say(`长按: 已请求系统通知卡片 (${how})`); return; }
+    nat.passThrough = 0;
+    say("长按: 没有可用的展开方法，改为打开应用");
+    natDefaultAction(own);
+}
+
 // the "Test" switch: a sample in the element, opened large as a real one; again while it is open, the new text goes in
 let testN = 0;
 function runTest() {
@@ -867,6 +904,18 @@ const hTap = hook("SAUIElementViewController", "handleElementTap:", (self, orig,
     });
     return r;
 });
+function longPressHook(sel) {
+    return hook("SAUIElementViewController", sel, (self, orig, ...args) => {
+        const r = orig();
+        if (nat.assert) after(0.02, () => {
+            const eid = str(Q(Q(self, "elementViewProvider"), "elementIdentifier"));
+            if (nat.assert && eid && eid.startsWith(NATIVE_ID)) natLongPressed(eid);
+        });
+        return r;
+    });
+}
+let hLongPress = longPressHook("handleElementLongPress:");
+if (!hLongPress) hLongPress = longPressHook("handleLongPress:");
 
 const hAlertDur = hookAlertDuration();
 loadSettings();
@@ -878,4 +927,4 @@ onPrefs(() => {
 });
 onSwitch(on => { if (on) loadSettings(); else offAll(); });
 say(`就绪 ${VERSION}: hook 出现 ${hAppear}, 消失 ${hDisappear}, 已出现 ${hDidAppear}, 已消失 ${hasDidDisappear}, ` +
-    `长按下拉 ${hLongLook}, 点击 ${hTap}, 提醒时长 hook ${hAlertDur}${hAppear && hDisappear ? "" : " - 看不到横幅，只有测试能用"}; ${device.model}, @${scale}x`);
+    `长按下拉 ${hLongLook}, 点击 ${hTap}, 长按 ${hLongPress}, 提醒时长 hook ${hAlertDur}${hAppear && hDisappear ? "" : " - 看不到横幅，只有测试能用"}; ${device.model}, @${scale}x`);
