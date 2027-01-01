@@ -1,17 +1,28 @@
 {
  "name": "宁宴的插件源",
- "description": "jinsb 应用插件",
+ "description": "微信插件 · 灵动岛通知",
  "packages": [
+  {
+   "id": "com.yangjiii.island",
+   "name": "灵动岛通知",
+   "version": "1.2",
+   "author": "YangJiiii（汉化修复：自殺劝阻接线员 https://t.me/Cc_12578）",
+   "description": "通知显示在灵动岛：图标、名称、标题和正文，点击打开通知",
+   "section": "System",
+   "file": "packages/com.yangjiii.island-1.2.json",
+   "sha256": "5f78d184c5eac9c21bb1fee9981f2be32f42b308417a168215e92380e9656257",
+   "icon": "icons/com.yangjiii.island.png"
+  },
   {
    "id": "com.ningyan.wechatlite",
    "name": "WeChat Lite",
-   "version": "2.6",
+   "version": "2.7",
    "author": "自殺劝阻接线员 (https://t.me/Cc_12578)",
-   "description": "消息防撤回 + 去广告（朋友圈广告、小程序开屏广告、消息页顶部横幅按钮），按锤子助手 3.0.5 的 hook 重写。作者：自殺劝阻接线员 https://t.me/Cc_12578",
+   "description": "微信防撤回 + 去广告（朋友圈、小程序开屏、消息页横幅）",
    "section": "Apps",
    "app": "com.tencent.xin",
-   "file": "packages/com.ningyan.wechatlite-2.6.json",
-   "sha256": "55e9b8142a0987bcc5caa19b821a5e4b21a468b1cd11df0f5d52b018ecbcc20f",
+   "file": "packages/com.ningyan.wechatlite-2.7.json",
+   "sha256": "90066a0b6ff26143843782a0308b11f8fd2dec295ef631164e4b216848a62201",
    "icon": "icons/com.ningyan.wechatlite.png"
   }
  ],

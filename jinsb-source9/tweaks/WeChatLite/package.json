@@ -1,11 +1,11 @@
 {
  "id": "com.ningyan.wechatlite",
  "name": "WeChat Lite",
- "version": "2.6",
+ "version": "2.7",
  "author": "自殺劝阻接线员 (https://t.me/Cc_12578)",
  "section": "Apps",
  "app": "com.tencent.xin",
- "description": "消息防撤回 + 去广告（朋友圈广告、小程序开屏广告、消息页顶部横幅按钮），按锤子助手 3.0.5 的 hook 重写。作者：自殺劝阻接线员 https://t.me/Cc_12578",
+ "description": "微信防撤回 + 去广告（朋友圈、小程序开屏、消息页横幅）",
  "prefs": [
   {
    "key": "antirevoke",
