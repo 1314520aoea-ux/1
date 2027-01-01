@@ -1,10 +1,10 @@
 {
  "id": "com.yangjiii.island",
  "name": "灵动岛通知",
- "version": "1.1",
+ "version": "1.2",
  "author": "YangJiiii（汉化修复：自殺劝阻接线员 https://t.me/Cc_12578）",
  "section": "System",
- "description": "把通知显示在灵动岛里：左侧图标、右侧名称，展开后显示标题和正文，点击可打开通知。1.1 修复「显示时长」设多少都只显示约 3 秒的问题（展开时改用了不会被系统自动收回的布局原因，并在被提前收起时按剩余时长重开），界面、提示与日志均已汉化。",
+ "description": "把通知显示在灵动岛里：左侧图标、右侧名称，展开后显示标题和正文，点击可打开通知。1.2 修复「显示时长」不生效：真正计时的是系统提醒时长（SAUISystemApertureManager alertingDurationForHost:，默认约 3 秒），现在只把本插件宿主的提醒时长改为 显示时长+2 秒，并沿用宿主布局原因；保活重注册最多一次，不再反复弹出。界面、提示与日志均已汉化。",
  "prefs": [
   {
    "key": "nativeBig",

@@ -1,4 +1,4 @@
-// Notisland（灵动岛通知）1.1：用灵动岛自己的元素把通知显示在灵动岛上。
+// Notisland（灵动岛通知）1.2：用灵动岛自己的元素把通知显示在灵动岛上。
 //
 //  * -[SBNotificationBannerDestination presentableWillAppearAsBanner:] 说有横幅要来：它的请求里带应用、标题和正文。
 //    横幅留着但隐藏（alpha 0、无阴影、无背景）。
@@ -8,13 +8,15 @@
 //  * 点击元素执行横幅自己的动作（否则打开它的应用）。
 // 每一步都写 "[Notisland]" 日志。
 //
-// 1.1 修复（日志里每次都是 "element 3.2 s: mode 0" / "island closed by the system"）：
-//   原来展开时沿用宿主当前的布局原因（reason = client，值为 3 或 5）。SystemApertureUI 的
-//   -[SAUILayoutModePreference layoutModePreferenceMayBeImplicitlyInvalidated] 对 3 和 5 返回 YES，
-//   SpringBoard 于是给这个偏好约 3 秒的自动失效计时，到点就把元素从展开降回非激活，所以「显示时长」设多少都只显示约 3 秒。
-//   1.1 改为：先问出不会被系统自动收回的原因再请求展开；万一条统仍提前收起，就在剩余时长内重新请求展开，
-//   还不行就带着剩余时间重新注册一个新元素，直到「显示时长」到点才收起。界面、提示与日志均已汉化。
-const VERSION = "1.1";
+// 1.2 修复（1.1 真机日志：元素仍在 3.2 秒被降为 mode 0、随即 -1 移除，保活每 3.7 秒重注册一次，看起来像通知反复弹出）：
+//   真正计时的是「提醒时长」。SBAlertProvidedContentElement 带提醒行为，SpringBoard 通过
+//   -[SAUISystemApertureManager alertingDurationForHost:]（以及宿主的 -[SAUILayoutSpecifyingElementViewController _defaultAlertingDuration]）
+//   取得停留时长，默认约 3 秒；到点提醒断言失效，元素先降为 mode 0 再变 -1 被移除，和布局偏好原因无关
+//   （真机枚举：0=unspecified 1=client 2=alerting activity 3=user interaction 4=host 5=implicitly dismissable alerting activity）。
+//   1.2 只把「本插件元素所在宿主」的提醒时长改为 显示时长 + 2 秒（其他系统提醒保持原样），布局原因沿用宿主自己的 client(1)；
+//   保活重注册最多一次，避免反复弹出。
+// 1.1：布局原因改选不会被自动收回的值、断言失效对象修正、提前收起时重新请求展开、界面/提示/日志汉化。
+const VERSION = "1.2";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -308,6 +310,7 @@ const nat = {
     lastMode: -1, lead: null, iconS: null, iconB: null, keep: null, gen: 0, owner: null, bid: null, openAt: 0, goneAt: 0,
     lastAt: 0, src: null, badge: null, av: null, avS: null, avB: null, avRound: 0,
     holdUntil: 0, last: null, reason: null, reasonsLogged: false,
+    host: null, registering: false, reopens: 0, reopening: false,
 };
 const fmtW = [0, 0, 0];
 
@@ -347,7 +350,7 @@ function natAlertOff(why) {
 function nativeHide(why) {
     const a = nat.assert, el = nat.el;
     natAlertOff(why);
-    nat.assert = nat.owner = nat.bid = null;
+    nat.assert = nat.owner = nat.bid = nat.host = null;
     nat.gen++;
     if (!a) return;
     nat.goneAt = now();
@@ -551,8 +554,12 @@ function natReopen(g) {
     if (left <= 0.15) { natEnd("到点"); return; }
     const L = nat.last;
     if (!L) { natEnd("被系统收起"); return; }
+    if (nat.reopens >= 1) { say(`系统仍提前收起（还剩 ${f1(left)} 秒），不再重注册以免反复弹出`); natEnd("被系统收起"); return; }
+    nat.reopens++;
     say(`重新注册元素（剩余 ${f1(left)} 秒）`);
-    natPresent(L.icon, L.trailT, L.trailC, L.primT, L.secT, left, L.own, L.bid, L.tag);
+    nat.reopening = true;
+    try { natPresent(L.icon, L.trailT, L.trailC, L.primT, L.secT, left, L.own, L.bid, L.tag + "/reopen"); }
+    finally { nat.reopening = false; }
 }
 
 // a new notification while ours is shown: its content goes into the same element, while it has most of its time left
@@ -585,10 +592,9 @@ function natUpdate(iS, iB, trailT, trailC, primT, secT, hold, own, bid) {
     return true;
 }
 
-// 系统会不会自己把展开收回去，取决于布局偏好的原因（reason）：
-// -[SAUILayoutModePreference layoutModePreferenceMayBeImplicitlyInvalidated] 对 3 和 5 返回 YES，
-// SpringBoard 于是给这个偏好一个约 3 秒的自动失效计时，到点就把元素从展开降回非激活——这就是设 10 秒只显示 3 秒的原因。
-// 这里把原因 0..9 都问一遍，挑出不会被自动收回的那一个（优先名字像 user 的），记下来复用。
+// 布局偏好的原因（reason）：-[SAUILayoutModePreference layoutModePreferenceMayBeImplicitlyInvalidated] 对
+// user interaction(3) 和 implicitly dismissable alerting activity(5) 返回 YES，系统会给这类偏好自动失效计时。
+// 宿主默认的 client(1) 本来就可以保持，所以沿用宿主的原因；只有它属于会被收回的那类时才换一个可保持的。
 function natReasonDesc(p) {
     const d = str(Q(p, "description")) || "";
     const i = d.indexOf("_layoutModeChangeReason: ");
@@ -614,11 +620,12 @@ function natPickReason(host) {
             `, 宿主当前用 ${hostR === null ? "?" : hostR}`);
     }
     const ok = list.filter(x => x.may === false);
-    let pick = ok.find(x => /user|gesture|interact|manual/i.test(x.desc)) || ok.find(x => x.r !== hostR) || ok[0];
+    const hd = list.find(x => x.r === hostR);
+    let pick = hd && hd.may === false ? hd : null;    // 宿主自己的原因只要不会被自动收回，就照用
+    if (!pick) pick = ok.find(x => /user|gesture|interact|manual/i.test(x.desc)) || ok.find(x => x.r !== hostR) || ok[0];
     if (!pick) pick = list.find(x => x.r === 1) || list.find(x => x.r !== hostR) || list[0];
     nat.reason = pick ? pick.r : (hostR === null ? 1 : hostR);
-    const hd = list.find(x => x.r === hostR);
-    say(`布局模式原因: 宿主 ${hostR === null ? "?" : hostR}${hd && hd.desc ? "(" + hd.desc + ")" : ""} -> 改用 ${nat.reason}${pick && pick.desc ? "(" + pick.desc + ")" : ""}`);
+    say(`布局模式原因: 宿主 ${hostR === null ? "?" : hostR}${hd && hd.desc ? "(" + hd.desc + ")" : ""} -> ${nat.reason === hostR ? "沿用" : "改用"} ${nat.reason}${pick && pick.desc ? "(" + pick.desc + ")" : ""}`);
     return nat.reason;
 }
 
@@ -631,6 +638,7 @@ function natAlertLarge(g, n) {
         else say(`展开: 重试 ${n + 1} 次仍没有 alertHost`);
         return;
     }
+    nat.host = host;
     const r = natPickReason(host);
     if (has(host, "_updatePreferredLayoutModeAssertionWithPreference:")) {
         const np = M(alloc("SAUILayoutModePreference"), "initWithPreferredLayoutMode:reason:", 3, r);
@@ -654,6 +662,7 @@ function natAlertLarge(g, n) {
 // the host's preference 3 then opens it large
 function natPresent(icon, trailT, trailC, primT, secT, hold, own, bid, tag) {
     const test = tag === "test", tapBid = test ? null : bid;
+    if (!nat.reopening) nat.reopens = 0;                              // 新通知重置重开计数
     nat.last = { icon, trailT, trailC, primT, secT, own, bid, tag };   // 系统提前收起时按剩余时间重开要用
     let iS = icon, iB = icon;
     if (bid) {
@@ -689,7 +698,10 @@ function natPresent(icon, trailT, trailC, primT, secT, hold, own, bid, tag) {
     M(el, "setPreferredLayoutMode:", 2);
     const coord = Q(app(), "systemApertureCoordinator");
     if (!has(coord, "registerElement:")) { say("没有 systemApertureCoordinator，中止"); return false; }
-    const asr = M(coord, "registerElement:", el), t = now();
+    nat.registering = true;                          // 注册过程中 manager 可能同步来问提醒时长
+    let asr = null;
+    try { asr = M(coord, "registerElement:", el); } finally { nat.registering = false; }
+    const t = now();
     say(`${tag}: 已注册 -> ${cname(asr)} (${a.av ? "群头像" : "应用图标"}, ${secT ? secT.length : 0} 字, 距上一条 ${f1(t - nat.lastAt)} 秒)`);
     if (!asr) return false;
     Object.assign(nat, {
@@ -780,6 +792,51 @@ function offAll() {
     recs = [];
 }
 
+// ---------------------------------------------------------------- 提醒时长（3 秒就收起的真正原因）
+// SBAlertProvidedContentElement 带提醒行为：SpringBoard 通过 alertingDurationForHost: 取得停留时长（默认约 3 秒），
+// 到点提醒断言失效，元素先降为 mode 0、随即 -1 被移除。这里只把「本插件元素所在的宿主」的时长改成 显示时长 + 2 秒。
+const hostSaid = {};
+function isOurHost(h) {
+    if (!h) return false;
+    if (nat.registering) return true;                  // 注册过程中 manager 同步来问，宿主还没存下来
+    if (nat.host && same(h, nat.host)) return true;
+    try {
+        const id = str(Q(h, "elementIdentifier"));
+        if (id && id.indexOf(NATIVE_ID) === 0) return true;
+        const prov = Q(h, "elementViewProvider") || Q(h, "element");
+        if (prov) {
+            if (nat.el && same(prov, nat.el)) return true;
+            const pid = str(Q(prov, "elementIdentifier"));
+            if (pid && pid.indexOf(NATIVE_ID) === 0) return true;
+        }
+    } catch (e) {}
+    return false;
+}
+function alertDurationHook(clsName, sel, selfIsHost) {
+    try {
+        const ok = hook(clsName, sel, function (self, orig, host) {
+            try {
+                const h = selfIsHost ? self : host;
+                if (isOurHost(h)) {
+                    const d = Math.max(2, cfg.hold + 2);
+                    const key = clsName + ":" + sel;
+                    if (!hostSaid[key]) { hostSaid[key] = true; say(`提醒时长: ${clsName} ${sel} 命中本插件宿主 ${cname(h)} -> ${f1(d)} 秒`); }
+                    return d;
+                }
+                const other = "other:" + clsName;
+                if (!hostSaid[other]) { hostSaid[other] = true; say(`提醒时长: ${clsName} ${sel} 命中其他宿主 ${cname(h)}，用系统默认`); }
+            } catch (e) { say(`提醒时长 hook 出错: ${e}`); }
+            return orig();
+        });
+        return ok ? 1 : 0;
+    } catch (e) { say(`提醒时长 hook ${clsName} ${sel} 失败: ${e}`); return 0; }
+}
+function hookAlertDuration() {
+    return alertDurationHook("SAUISystemApertureManager", "alertingDurationForHost:", false)
+         + alertDurationHook("SBSystemApertureViewController", "alertingDurationForHost:", false)
+         + alertDurationHook("SAUILayoutSpecifyingElementViewController", "_defaultAlertingDuration", true);
+}
+
 // ---------------------------------------------------------------- hooks
 const D = "SBNotificationBannerDestination";
 const hAppear = hook(D, "presentableWillAppearAsBanner:", (self, orig, p) => {
@@ -811,6 +868,7 @@ const hTap = hook("SAUIElementViewController", "handleElementTap:", (self, orig,
     return r;
 });
 
+const hAlertDur = hookAlertDuration();
 loadSettings();
 let lastTest = !!P("test");
 onPrefs(() => {
@@ -820,4 +878,4 @@ onPrefs(() => {
 });
 onSwitch(on => { if (on) loadSettings(); else offAll(); });
 say(`就绪 ${VERSION}: hook 出现 ${hAppear}, 消失 ${hDisappear}, 已出现 ${hDidAppear}, 已消失 ${hasDidDisappear}, ` +
-    `长按下拉 ${hLongLook}, 点击 ${hTap}${hAppear && hDisappear ? "" : " - 看不到横幅，只有测试能用"}; ${device.model}, @${scale}x`);
+    `长按下拉 ${hLongLook}, 点击 ${hTap}, 提醒时长 hook ${hAlertDur}${hAppear && hDisappear ? "" : " - 看不到横幅，只有测试能用"}; ${device.model}, @${scale}x`);
