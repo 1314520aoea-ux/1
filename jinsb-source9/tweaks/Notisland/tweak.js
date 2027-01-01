@@ -1,4 +1,4 @@
-// Notisland（灵动岛通知）1.3：用灵动岛自己的元素把通知显示在灵动岛上。
+// Notisland（灵动岛通知）1.4：用灵动岛自己的元素把通知显示在灵动岛上。
 //
 //  * -[SBNotificationBannerDestination presentableWillAppearAsBanner:] 说有横幅要来：它的请求里带应用、标题和正文。
 //    横幅留着但隐藏（alpha 0、无阴影、无背景）。
@@ -16,9 +16,13 @@
 //   1.2 只把「本插件元素所在宿主」的提醒时长改为 显示时长 + 2 秒（其他系统提醒保持原样），布局原因沿用宿主自己的 client(1)；
 //   保活重注册最多一次，避免反复弹出。
 // 1.1：布局原因改选不会被自动收回的值、断言失效对象修正、提前收起时重新请求展开、界面/提示/日志汉化。
-// 1.3：长按灵动岛里的通知（- [SAUIElementViewController handleElementLongPress:]）→ 收起元素，让系统重新弹出这条通知并
-//   展开成长按卡片，卡片里的操作是微信自己的（有「回复」输入框就能直接回复）；卡片出现期间横幅原样放行。
-const VERSION = "1.3";
+// 1.3：长按灵动岛里的通知（-[SAUIElementViewController handleElementLongPress:]）→ 收起元素，让系统重新弹出这条通知并
+//   展开成长按卡片；卡片出现期间横幅原样放行。
+// 1.4：1.3 用的 modal 展开（presentModalBannerAndExpandForNotificationRequest:）弹出的是不带操作按钮的卡片；
+//   改为重新弹出普通横幅（_postNotificationRequest:modal:NO），等横幅出现后调
+//   -[NCNotificationViewController presentLongLookAnimated:trigger:completion:] 展开，卡片里就是微信自己的操作（含「回复」输入框）。
+//   modal 展开只作兜底。
+const VERSION = "1.4";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -263,9 +267,14 @@ function bannerRead(r, vc, land, hookMs) {
 // in the hook (SpringBoard waits for it): only what hides the banner. Everything else after it
 function bannerWillAppear(dest, p) {
     nat.dest = dest;
-    if (nat.passThrough && now() < nat.passThrough) {   // 长按后系统重新弹出的那条横幅：原样放行，让长按卡片自己显示
+    if (nat.passThrough && now() < nat.passThrough) {   // 长按后重新弹出的那条横幅：原样放行，再把它展开成长按卡片
         nat.passThrough = 0;
         say("横幅放行（长按展开系统通知）");
+        if (nat.wantLongLook) {
+            nat.wantLongLook = false;
+            nat.passVC = controllerOf(p);
+            after(0.25, () => natPresentLongLook(nat.passVC));
+        }
         return;
     }
     const t0 = now(), vc = controllerOf(p), view = viewOf(vc), pv = viewOf(p);
@@ -306,6 +315,7 @@ function longLookWillPresent() {                                // pulled down: 
     after(0.02, () => {
         const r = recFor(owner);
         say("长按下拉: 显示系统横幅");
+        nat.sawLongLook = true;
         if (r) stockRestore(r, "long look");
         if (owner) { natBannerGone(owner, "长按下拉"); owner = null; }
     });
@@ -319,7 +329,7 @@ const nat = {
     lastAt: 0, src: null, badge: null, av: null, avS: null, avB: null, avRound: 0,
     holdUntil: 0, last: null, reason: null, reasonsLogged: false,
     host: null, registering: false, reopens: 0, reopening: false,
-    dest: null, passThrough: 0,
+    dest: null, passThrough: 0, wantLongLook: false, sawLongLook: false, passVC: null,
 };
 const fmtW = [0, 0, 0];
 
@@ -785,32 +795,74 @@ function natTapped(eid) {
     if (bid) natOpenApp(bid);
 }
 
-// 长按元素：收起灵动岛元素，让系统重新弹出这条通知并展开成长按卡片（卡片里的操作是微信自己的，含回复输入框）
+// 长按元素：收起灵动岛元素，重新弹出普通横幅，再用通知控制器原生展开成长按卡片（带微信的操作按钮与回复输入框）
 function natLongPressed(eid) {
     const own = nat.owner, dest = nat.dest;
-    say(`元素被长按 (${eid}, 模式 ${natMode()}): ${own ? "展开系统通知卡片" : "无通知，仅收起"}`);
+    say(`元素被长按 (${eid}, 模式 ${natMode()}): ${own ? "展开系统通知卡片（可回复）" : "无通知，仅收起"}`);
     if (!own) { nativeHide("长按"); return; }
     const req = Q(own, "notificationRequest") || Q(controllerOf(own), "notificationRequest");
     nativeHide("长按");
     owner = null;
     if (!req || !dest) { say("长按: 没有通知请求，改为打开应用"); natDefaultAction(own); return; }
     nat.passThrough = now() + 8;
+    nat.wantLongLook = true;
+    nat.sawLongLook = false;
     let how = "";
     try {
-        if (has(dest, "presentModalBannerAndExpandForNotificationRequest:")) {
-            if (T(dest, "presentModalBannerAndExpandForNotificationRequest:", req) !== FAIL) how = "presentModalBannerAndExpandForNotificationRequest:";
-        }
-        if (!how && has(dest, "_postNotificationRequest:modal:completion:")) {
-            if (T(dest, "_postNotificationRequest:modal:completion:", req, true, null) !== FAIL) how = "_postNotificationRequest:modal:completion:";
+        if (has(dest, "_postNotificationRequest:modal:completion:")) {
+            if (T(dest, "_postNotificationRequest:modal:completion:", req, false, null) !== FAIL) how = "_postNotificationRequest:modal:completion:(NO)";
         }
         if (!how && has(dest, "postNotificationRequest:")) {
             if (T(dest, "postNotificationRequest:", req) !== FAIL) how = "postNotificationRequest:";
         }
     } catch (e) { say(`长按: 请求失败 ${e}`); }
-    if (how) { say(`长按: 已请求系统通知卡片 (${how})`); return; }
+    if (how) { say(`长按: 重新弹出通知 (${how})`); return; }
+    // 兜底：1.3 的 modal 展开（卡片不带操作按钮）
+    nat.wantLongLook = false;
+    try {
+        if (has(dest, "presentModalBannerAndExpandForNotificationRequest:")) {
+            if (T(dest, "presentModalBannerAndExpandForNotificationRequest:", req) !== FAIL) {
+                say("长按: 已请求系统通知卡片 (presentModalBannerAndExpandForNotificationRequest:)");
+                return;
+            }
+        }
+    } catch (e) { say(`长按: modal 展开失败 ${e}`); }
     nat.passThrough = 0;
     say("长按: 没有可用的展开方法，改为打开应用");
     natDefaultAction(own);
+}
+
+// 让通知控制器自己展开长按卡片；trigger 先试 0，没展开再换 1、2、3
+function natPresentLongLook(vc) {
+    const dest = nat.dest;
+    let target = null;
+    let pb = null;
+    try {
+        pb = dest ? Q(dest, "presentedBanner") : null;
+        if (pb && has(pb, "presentLongLookAnimated:trigger:completion:")) target = pb;
+        if (!target && vc && has(vc, "presentLongLookAnimated:trigger:completion:")) target = vc;
+    } catch (e) { say(`长按: 查找通知控制器出错 ${e}`); }
+    if (!target) {
+        say(`长按: 没有可展开的通知控制器 (presentedBanner=${cname(pb)}, vc=${cname(vc)})`);
+        return;
+    }
+    say(`长按: 展开通知控制器 ${cname(target)}`);
+    const triggers = [0, 1, 2, 3];
+    function tryAt(i) {
+        if (i >= triggers.length) { say("长按: presentLongLook 各 trigger 都未生效"); return; }
+        const trg = triggers[i];
+        nat.sawLongLook = false;
+        if (T(target, "presentLongLookAnimated:trigger:completion:", true, trg, null) === FAIL) {
+            say("长按: presentLongLookAnimated:trigger:completion: 调用失败");
+            return;
+        }
+        after(0.5, () => {
+            if (nat.sawLongLook) { say(`长按: 已展开系统通知卡片 (presentLongLookAnimated:trigger:completion:, trigger ${trg})`); return; }
+            say(`长按: trigger ${trg} 未展开，换下一个`);
+            tryAt(i + 1);
+        });
+    }
+    tryAt(0);
 }
 
 // the "Test" switch: a sample in the element, opened large as a real one; again while it is open, the new text goes in
