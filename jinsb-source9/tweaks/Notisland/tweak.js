@@ -30,7 +30,10 @@
 // 1.8：新增开关「文字随背景明暗自适应」（adaptText，默认开）：元素背景本来就是系统的 Liquid Glass，
 //   这里按灵动岛背后的画面亮度实时切换文字颜色（背景亮 -> 深色字，背景暗 -> 浅色字），不改文字内容、不动左侧图标；
 //   自己在设置里指定了颜色（标题/正文/名称颜色）的项保持用户设置。亮度用 UIScreen 快照 + CIAreaAverage 算。
-const VERSION = "1.8";
+// 1.9：iOS 27 上 UIScreen 的快照方法取不到（真机日志「自适应: 取不到屏幕快照」），改为多路取背景明暗：
+//   先试快照（若系统还有），不行就读状态栏文字颜色（状态栏时间是白字说明背景暗，黑字说明背景亮；灵动岛就在状态栏
+//   区域，正好代表它背后的明暗），仍取不到就保持默认颜色。
+const VERSION = "1.9";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -474,21 +477,66 @@ function averageLuminance(img) {
         return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     } catch (e) { return null; }
 }
+// 颜色对象（UIColor）的亮度：解析 description 里的分量（"UIExtendedSRGBColorSpace r g b a" / "UIExtendedGrayColorSpace w a"）
+function luminanceOfColor(c) {
+    try {
+        const d = str(Q(c, "description")) || "";
+        const nums = d.split(" ").filter(w => /^-?\d*\.?\d+(e-?\d+)?$/i.test(w)).map(Number);
+        let r, g, b;
+        if (nums.length >= 3 && /RGB/i.test(d)) { r = nums[0]; g = nums[1]; b = nums[2]; }
+        else if (nums.length >= 1 && /Gray/i.test(d)) { r = g = b = nums[0]; }
+        else return null;
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    } catch (e) { return null; }
+}
+function findTextColorView(v, d) {
+    if (!v || d > 6) return null;
+    try {
+        if (has(v, "textColor")) { const tc = Q(v, "textColor"); if (tc) return v; }
+        for (const s of list(Q(v, "subviews"))) { const f = findTextColorView(s, d + 1); if (f) return f; }
+    } catch (e) {}
+    return null;
+}
+// 状态栏文字颜色：白字 = 背景暗，黑字 = 背景亮（灵动岛在状态栏区域，正好代表它背后的明暗）
+function statusBarProbe() {
+    try {
+        const wins = list(Q(app(), "windows"));
+        for (const w of wins) {
+            const cn = cname(w);
+            if (!cn || cn.indexOf("StatusBar") < 0) continue;
+            const v = findTextColorView(w, 0);
+            if (!v) continue;
+            const L = luminanceOfColor(Q(v, "textColor"));
+            if (L === null || L === undefined) continue;
+            return { dark: L > 0.5, L: L };
+        }
+    } catch (e) {}
+    return null;
+}
+// 取背景明暗：先快照（如果系统还有），再状态栏文字颜色
+function probeBackdrop() {
+    const img = screenSnapshotImage(islandR);
+    if (img) {
+        const L = averageLuminance(img);
+        if (L !== null && L !== undefined) return { dark: L > 0.56, L: L, src: "快照" };
+    }
+    const sb = statusBarProbe();
+    if (sb) return { dark: sb.dark, L: sb.L, src: "状态栏" };
+    return null;
+}
 function adaptColors(force) {
     if (!cfg.adapt || !nat.assert) return;
     const t = now();
     if (!force && t - adaptState.lastAt < 1.2) return;
     adaptState.lastAt = t;
     islandRect();
-    const img = screenSnapshotImage(islandR);
-    if (!img) { if (adaptState.tried++ < 2) say("自适应: 取不到屏幕快照，保持默认颜色"); return; }
-    const L = averageLuminance(img);
-    if (L === null || L === undefined) { if (adaptState.tried++ < 2) say("自适应: 算不出背景亮度，保持默认颜色"); return; }
-    adaptState.L = L;
-    const dark = L > 0.56;
+    const bd = probeBackdrop();
+    if (!bd) { if (adaptState.tried++ < 2) say("自适应: 取不到屏幕快照也读不到状态栏文字颜色，保持默认颜色"); return; }
+    adaptState.L = bd.L;
+    const dark = bd.dark;
     if (dark !== adaptState.dark) {
         adaptState.dark = dark;
-        say(`自适应: 背景亮度 ${f2(L)} -> ${dark ? "深色文字" : "浅色文字"}`);
+        say(`自适应: 背景${bd.src === "快照" ? "亮度" : "（按状态栏文字亮度）"} ${f2(bd.L)}（${bd.src}）-> ${dark ? "深色文字" : "浅色文字"}`);
     }
     const m = natMode();
     if (m < 1) {
