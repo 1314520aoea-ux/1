@@ -19,14 +19,16 @@
 //    容易误导）；每次 App 注入都写日志并带 App 的 bundle id。要确认 App 内是否 120，用同源的「120Hz 检测」插件
 //    （Apps → 设置 → Inject），日志关键字 [120Hz检测]。
 //  * 1.7：每次注入后读回 environment 校验：确认写入日志「已为即将启动的 X 注入 CA_FORCE_120HZ=1 并确认（环境变量 N 项）」；
-//    若读回没有，日志会写「读回没有 CA_FORCE_120HZ」并把原来的环境变量项数写出来，方便判断是系统没保留还是别的原因。
+//    若读回没有，日志会写「读回没有它」并把原来的环境变量项数写出来，方便判断是系统没保留还是别的原因。
 //    环境为空时不再用空字典覆盖，只有读回确实为 nil 才新建一个只带 CA_FORCE_120HZ=1 的字典。
 //    加备用 hook +[FBApplicationProcess _internalDebugEnvironmentVariables]（只在主线程生效）。
+//  * 1.8：同一 App 4 秒内连续注入只记一条日志（真机日志里每个 App 一次启动会连着注入 2–6 次，刷屏）；
+//    被合并的次数在下次记录时写进「此前 4 秒内同类注入 N 次已合并」。注入本身每次都照做。
 //  * 本插件是实验性的，不推荐日常使用：只在 App 有新进程时生效，主屏幕无效，可能增加耗电。
 //
 // 日志关键字 "[120Hz]"。
 
-const VERSION = "1.7";
+const VERSION = "1.8";
 const TAG = "[120Hz]";
 
 function say() {
@@ -74,6 +76,16 @@ function cfgText() { return "App 内 120Hz " + (cfg.apps ? "开" : "关"); }
 
 // ---------------------------------------------------------------- App 内 120Hz（进程环境 CA_FORCE_120HZ）
 var appsState = { installed: false, backupHook: false, count: 0, ok: 0, fail: 0, skip: 0, backup: 0 };
+var lastLog = {};
+// 同一 App 的同类注入 4 秒内只记一条日志，被合并的次数在下次记录时带上
+function logInject(key, text) {
+    var t = Date.now();
+    var e = lastLog[key];
+    if (e && t - e.at < 4000) { e.n++; return; }
+    var merged = e && e.n ? "（此前 4 秒内同类注入 " + e.n + " 次已合并）" : "";
+    lastLog[key] = { at: t, n: 0 };
+    say(text + merged);
+}
 
 // 给进程上下文 r 的环境加上 CA_FORCE_120HZ=1，并读回确认。
 function injectContext(r, bid) {
@@ -92,12 +104,12 @@ function injectContext(r, bid) {
     var back = call(r, "environment");
     if (back && typeof back === "object" && back.CA_FORCE_120HZ === "1") {
         appsState.count++; appsState.ok++;
-        say("App 内 120Hz: 已为即将启动的 " + (bid || "App") + " 注入 CA_FORCE_120HZ=1 并确认（环境变量 " +
+        logInject((bid || "App") + "|ok", "App 内 120Hz: 已为即将启动的 " + (bid || "App") + " 注入 CA_FORCE_120HZ=1 并确认（环境变量 " +
             countKeys(back) + " 项" + (had ? "" : "，原环境为 nil 已新建") + "，第 " + appsState.count + " 次）");
         return "ok";
     }
     appsState.fail++;
-    say("App 内 120Hz: 为 " + (bid || "App") + " 写入 CA_FORCE_120HZ=1 后读回没有它（原环境 " +
+    logInject((bid || "App") + "|fail", "App 内 120Hz: 为 " + (bid || "App") + " 写入 CA_FORCE_120HZ=1 后读回没有它（原环境 " +
         (had ? "有 " + before + " 项" : "为 nil") + "，setEnvironment_ " + (setErr ? "异常: " + setErr : "已调用但未保留") + "）");
     return "fail";
 }
@@ -132,7 +144,7 @@ function hookDebugEnv() {
                 if (d && typeof d === "object") for (var k in d) out[k] = d[k];
                 out.CA_FORCE_120HZ = "1";
                 appsState.backup++;
-                say("App 内 120Hz: 已通过 FBApplicationProcess 调试环境注入 CA_FORCE_120HZ=1（第 " + appsState.backup + " 次）");
+                logInject("fb|ok", "App 内 120Hz: 已通过 FBApplicationProcess 调试环境注入 CA_FORCE_120HZ=1（第 " + appsState.backup + " 次）");
                 return out;
             } catch (e) { say("App 内 120Hz: 调试环境注入失败 " + e); return d; }
         });

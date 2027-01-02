@@ -5,12 +5,12 @@
   {
    "id": "com.ningyan.force120",
    "name": "120Hz 高刷（实验）",
-   "version": "1.7",
+   "version": "1.8",
    "author": "自殺劝阻接线员 (https://t.me/Cc_12578)",
    "description": "实验性，不推荐使用：只让新打开的 App 请求 120Hz，主屏幕无效",
    "section": "System",
-   "file": "packages/com.ningyan.force120-1.7.json",
-   "sha256": "6d7222b9aa6fd076cbfb3b3fe7517d8d4811ca6f67f3d5b0c7417667c7e6a514",
+   "file": "packages/com.ningyan.force120-1.8.json",
+   "sha256": "b9d9d43410ddd4c4ee45210fbb28223635df544ff59a0494d8f04e56b54785f8",
    "icon": "icons/com.ningyan.force120.png"
   },
   {
@@ -28,12 +28,12 @@
   {
    "id": "com.yangjiii.island",
    "name": "灵动岛通知",
-   "version": "1.10",
+   "version": "1.11",
    "author": "YangJiiii（汉化修复：自殺劝阻接线员 https://t.me/Cc_12578）",
    "description": "通知显示在灵动岛：图标、名称、标题和正文，点击打开通知",
    "section": "System",
-   "file": "packages/com.yangjiii.island-1.10.json",
-   "sha256": "da4f9fe282e0b8b9a1e16112f62138cd8466ddf3d5d89fbfdfd81b478c10820c",
+   "file": "packages/com.yangjiii.island-1.11.json",
+   "sha256": "8b05ac2e18e0f5832c6617bc6d4d9ff8d490de10fe9e137cafe87246c4071de7",
    "icon": "icons/com.yangjiii.island.png"
   },
   {

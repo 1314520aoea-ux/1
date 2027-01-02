@@ -33,10 +33,17 @@
 // 1.9：iOS 27 上 UIScreen 的快照方法取不到（真机日志「自适应: 取不到屏幕快照」），改为多路取背景明暗：
 //   先试快照（若系统还有），不行就读状态栏文字颜色（状态栏时间是白字说明背景暗，黑字说明背景亮；灵动岛就在状态栏
 //   区域，正好代表它背后的明暗），仍取不到就保持默认颜色。
-// 1.10：新增独立开关「Liquid Glass 背景」（glassBg，默认开）：灵动岛元素的黑色底板是 SpringBoard 的某个背景视图，
-//   这里在灵动岛容器里找类名带 Background/Backdrop/Platter 的视图，把它的底色清掉，并在最底层插入一个
-//   UIVisualEffectView(UIGlassEffect)（iOS 26+ 的 Liquid Glass）。找不到时把灵动岛的视图层级写进日志（玻璃诊断:）。
-const VERSION = "1.10";
+// 1.10：新增独立开关「Liquid Glass 背景」（glassBg，默认开）：在灵动岛容器里找类名带 Background/Backdrop/Platter
+//   的视图，清底色并插入 UIVisualEffectView(UIGlassEffect)；真机 1.10 日志显示这类名字的视图不存在（玻璃: 没找到背景视图）。
+// 1.11：按真机 1.10 日志里的层级（SBSystemApertureContainerView → UIView 440x106 / UIView 412x96 →
+//   ScalingContentView → RotatingContentView → UIView → SAUIElementView / UIImageView，另有 ContentBorderView）改为：
+//   黑色来自容器链路里不透明的 backgroundColor / layer.backgroundColor 和灵动岛窗口本身的不透明底。做法：
+//   1) 首次显示把灵动岛窗口与容器整棵子树（深度 9）的类名、尺寸、隐藏、alpha、底色、图层底色写进日志（玻璃诊断:）；
+//   2) 清掉 Aperture 窗口子树里所有不透明的底色和图层底色（记下原值，元素收起时还原）；
+//   3) 隐藏类名带 Curtain / GainMap 的视图（记下原值，收起时还原）；
+//   4) Aperture 窗口 isOpaque 改为 NO（收起时还原）；
+//   5) 在容器最底层插入 UIVisualEffectView(UIGlassEffect)，尺寸跟容器 bounds 走，模式变化时更新尺寸。
+const VERSION = "1.11";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -115,7 +122,7 @@ function loadSettings() {
     cfg.adapt = P("adaptText") !== false;
     cfg.glass = P("glassBg") !== false;
     cfg.nowText = String(P("nowText") || "").trim() || DEF.nowText;
-    say(`设置:${cfg.big ? " 展开为大号," : ""} 文字自适应 ${cfg.adapt ? "开" : "关"}, 显示 ${cfg.hold} 秒, 标题 ${cfg.titleSz}, 正文 ${cfg.bodySz}, ` +
+    say(`设置:${cfg.big ? " 展开为大号," : ""} 文字自适应 ${cfg.adapt ? "开" : "关"}, 玻璃背景 ${cfg.glass ? "开" : "关"}, 显示 ${cfg.hold} 秒, 标题 ${cfg.titleSz}, 正文 ${cfg.bodySz}, ` +
         `图标 ${cfg.szS} / ${cfg.szB}, 名称颜色 ${cfg.nameC ? "固定" : "取图标主色"}`);
 }
 const scale = device.scale || 3;
@@ -416,7 +423,7 @@ function natAlertOff(why) {
 }
 function nativeHide(why) {
     const a = nat.assert, el = nat.el;
-    glassState.applied = null;
+    glassRestore();
     natAlertOff(why);
     nat.assert = nat.owner = nat.bid = nat.host = null;
     nat.gen++;
@@ -563,27 +570,71 @@ function adaptColors(force) {
 }
 
 // ---------------------------------------------------------------- Liquid Glass 背景
-// 灵动岛元素的黑色底板是 SpringBoard 的背景视图：找到它，清掉底色，最底层插入 UIVisualEffectView(UIGlassEffect)
-const glassState = { applied: null, dumped: false, tried: 0 };
-function viewTree(v, d, out) {
-    if (!v || d > 5) return;
+// 1.11：真机 1.10 的层级（展开 412x96）里没有类名带 Background/Backdrop/Platter 的视图：
+//   SBSystemApertureContainerView
+//     UIView 440x106
+//     UIView 412x96
+//       _SBSystemApertureContainerViewScalingContentView 412x96
+//         _SBSystemApertureContainerViewRotatingContentView 412x96
+//           UIView 412x96
+//             SAUIElementView 412x96
+//             UIImageView 427x311
+//       _SBSystemApertureContentBorderView 412x96
+// 黑色来自容器链路里不透明的底色/图层底色（以及灵动岛窗口本身的不透明底）。所以整棵子树按底色清：
+const glassState = { applied: null, dumped: false, tried: 0, last: "", bg: [], lbg: [], hid: [], op: [] };
+function shortColor(c) { try { const s = String(c); return s.length > 44 ? s.slice(0, 44) : s; } catch (e) { return "?"; } }
+function isClearColor(c) {
+    if (!c) return true;
+    try {
+        const s = String(c);
+        const m = s.match(/([0-9]*\.?[0-9]+)\s*>?\s*$/);
+        if (m) return !(parseFloat(m[1]) > 0.01);
+        return /clear/i.test(s);
+    } catch (e) { return false; }
+}
+function apertureWindows() {
+    const out = [];
+    try {
+        for (const w of list(Q(app(), "windows"))) {
+            if (/Aperture/i.test(cname(w) || "")) out.push(w);
+        }
+    } catch (e) {}
+    if (!out.length && islandView) { const w = Q(islandView, "window"); if (w) out.push(w); }
+    return out;
+}
+function treeDetail(v, d, out) {
+    if (!v || d > 9 || out.length > 140) return;
     try {
         const b = Q(v, "bounds") || [0, 0, 0, 0];
-        out.push("  ".repeat(d) + cname(v) + " " + f0(b[2]) + "x" + f0(b[3]));
-        for (const s of list(Q(v, "subviews"))) viewTree(s, d + 1, out);
+        const bg = Q(v, "backgroundColor");
+        const lbg = Q(Q(v, "layer"), "backgroundColor");
+        const al = Q(v, "alpha");
+        out.push("  ".repeat(d) + (cname(v) || "?") + " " + f0(b[2]) + "x" + f0(b[3]) +
+            (Q(v, "isHidden") ? " H" : "") + (typeof al === "number" && al < 0.99 ? " a=" + f1(al) : "") +
+            (bg && !isClearColor(bg) ? " bg=" + shortColor(bg) : "") +
+            (lbg && !isClearColor(lbg) ? " lbg=" + shortColor(lbg) : ""));
+        for (const s of list(Q(v, "subviews"))) treeDetail(s, d + 1, out);
     } catch (e) {}
 }
-function findBackgroundViews(root) {
-    const out = [];
-    (function walk(v, d) {
-        if (!v || d > 5) return;
-        try {
-            const cn = cname(v) || "";
-            if (/Background|Backdrop|Platter/i.test(cn)) out.push(v);
-            for (const s of list(Q(v, "subviews"))) walk(s, d + 1);
-        } catch (e) {}
-    })(root, 0);
-    return out;
+function dumpGlassDiag() {
+    try {
+        const ws = [];
+        for (const w of list(Q(app(), "windows"))) {
+            const f = Q(w, "frame") || [0, 0, 0, 0];
+            ws.push((cname(w) || "?") + " " + f0(f[0]) + "," + f0(f[1]) + " " + f0(f[2]) + "x" + f0(f[3]) +
+                (Q(w, "isHidden") ? " H" : "") + (Q(w, "isOpaque") ? " 不透明" : "") +
+                " bg=" + shortColor(Q(w, "backgroundColor")) +
+                " lbg=" + shortColor(Q(Q(w, "layer"), "backgroundColor")));
+        }
+        say("玻璃诊断: 窗口 " + ws.join(" | "));
+    } catch (e) { say("玻璃诊断: 窗口列表失败 " + e); }
+    try {
+        for (const w of apertureWindows()) {
+            const lines = [];
+            treeDetail(w, 0, lines);
+            say("玻璃诊断: " + cname(w) + " 层级 " + lines.join(" | "));
+        }
+    } catch (e) { say("玻璃诊断: 层级失败 " + e); }
 }
 function makeGlassView(frame) {
     try {
@@ -601,31 +652,94 @@ function makeGlassView(frame) {
         return v;
     } catch (e) { return null; }
 }
+function hideCurtains(v, d, hit) {
+    if (!v || d > 9) return;
+    try {
+        const cn = cname(v) || "";
+        if (/Curtain|GainMap/i.test(cn) && Q(v, "isHidden") !== true) {
+            glassState.hid.push({ v, h: Q(v, "isHidden") === true });
+            Q(v, "setHidden:", true);
+            hit(1);
+        }
+        for (const s of list(Q(v, "subviews"))) hideCurtains(s, d + 1, hit);
+    } catch (e) {}
+}
 function applyGlass(g) {
     if (!cfg.glass || g !== nat.gen || !nat.assert) return;
-    if (!findIsland()) return;
-    if (!glassState.dumped) {
-        glassState.dumped = true;
-        try { const out = []; viewTree(islandView, 0, out); say("玻璃诊断: 灵动岛视图层级 " + out.join(" | ")); } catch (e) {}
-    }
-    if (glassState.applied) { try { if (Q(glassState.applied, "superview")) return; } catch (e) {} glassState.applied = null; }
-    const bgs = findBackgroundViews(islandView);
-    if (!bgs.length) { if (glassState.tried++ < 2) say("玻璃: 没找到背景视图（看 玻璃诊断 的层级）"); return; }
-    let done = 0;
-    for (const bg of bgs) {
+    if (!findIsland()) { if (glassState.tried++ < 2) say("玻璃: 没找到灵动岛容器视图"); return; }
+    if (!glassState.dumped) { glassState.dumped = true; dumpGlassDiag(); }
+    const wins = apertureWindows();
+    let cleared = 0, layerN = 0, hid = 0, opaqueN = 0;
+    const notes = [];
+    function clearIn(v, d) {
+        if (!v || d > 9) return;
         try {
-            const b = Q(bg, "bounds") || [0, 0, 0, 0];
-            if (b[2] < 40 || b[3] < 20) continue;
-            Q(bg, "setBackgroundColor:", null);
-            const gv = makeGlassView([0, 0, b[2], b[3]]);
-            if (!gv) { say("玻璃: 没有 UIGlassEffect / UIVisualEffectView"); return; }
-            Q(bg, "insertSubview:atIndex:", gv, 0);
-            glassState.applied = gv;
-            done++;
-            say("玻璃: " + cname(bg) + " 已加 Liquid Glass 背景 (" + f0(b[2]) + "x" + f0(b[3]) + ")");
-        } catch (e) { say("玻璃: 加在 " + cname(bg) + " 失败 " + e); }
+            const cn = cname(v) || "";
+            if (/Curtain|GainMap/i.test(cn) && Q(v, "isHidden") !== true) {
+                glassState.hid.push({ v, h: Q(v, "isHidden") === true });
+                Q(v, "setHidden:", true);
+                hid++; if (notes.length < 10) notes.push("隐 " + cn);
+            }
+            const bg = Q(v, "backgroundColor");
+            if (bg && !isClearColor(bg)) {
+                glassState.bg.push({ v, c: bg });
+                Q(v, "setBackgroundColor:", null);
+                cleared++; if (notes.length < 10) notes.push("底 " + cn + " " + shortColor(bg));
+            }
+            const layer = Q(v, "layer");
+            const lbg = layer ? Q(layer, "backgroundColor") : null;
+            if (lbg && !isClearColor(lbg)) {
+                glassState.lbg.push({ v, c: lbg });
+                Q(layer, "setBackgroundColor:", null);
+                layerN++;
+            }
+            for (const s of list(Q(v, "subviews"))) clearIn(s, d + 1);
+        } catch (e) {}
     }
-    if (!done && glassState.tried++ < 2) say("玻璃: 背景视图尺寸太小，未加");
+    for (const w of wins) {
+        try {
+            if (Q(w, "isOpaque") === true) {
+                glassState.op.push({ v: w, o: true });
+                Q(w, "setOpaque:", false);
+                opaqueN++; notes.push("窗口不透明→透明 " + cname(w));
+            }
+        } catch (e) {}
+        clearIn(w, 0);
+    }
+    // 其它窗口里只藏 Curtain / GainMap（只看顶部区域的小窗口）
+    try {
+        for (const w of list(Q(app(), "windows"))) {
+            let isA = false;
+            for (const x of wins) if (same(x, w)) { isA = true; break; }
+            if (isA) continue;
+            const f = Q(w, "frame") || [0, 0, 0, 0];
+            if (f[1] > 120 || f[3] > 400) continue;
+            hideCurtains(w, 0, (n) => { hid += n; });
+        }
+    } catch (e) {}
+    const b = Q(islandView, "bounds") || [0, 0, 0, 0];
+    let gv = glassState.applied;
+    try { if (gv && !Q(gv, "superview")) gv = null; } catch (e) { gv = null; }
+    if (!gv) {
+        gv = makeGlassView([0, 0, b[2], b[3]]);
+        if (gv) { Q(islandView, "insertSubview:atIndex:", gv, 0); glassState.applied = gv; }
+    } else {
+        Q(gv, "setFrame:", [0, 0, b[2], b[3]]);
+    }
+    const summary = "清底 " + cleared + " 图层底 " + layerN + " 隐藏 " + hid + " 窗口 " + opaqueN + " 玻璃 " + (gv ? "已插入" : "无") + " " + f0(b[2]) + "x" + f0(b[3]);
+    if (summary !== glassState.last) {
+        glassState.last = summary;
+        say("玻璃: " + summary + (notes.length ? " [" + notes.slice(0, 8).join("; ") + "]" : "") + (gv ? "" : "（UIGlassEffect / UIVisualEffectView 不可用）"));
+    }
+}
+// 元素收起：把清掉的底色、隐藏的视图、窗口不透明改回去，并移除玻璃视图
+function glassRestore() {
+    if (glassState.applied) { try { Q(glassState.applied, "removeFromSuperview"); } catch (e) {} glassState.applied = null; }
+    for (const r of glassState.bg) { try { Q(r.v, "setBackgroundColor:", r.c); } catch (e) {} }
+    for (const r of glassState.lbg) { try { Q(Q(r.v, "layer"), "setBackgroundColor:", r.c); } catch (e) {} }
+    for (const r of glassState.hid) { try { Q(r.v, "setHidden:", !!r.h); } catch (e) {} }
+    for (const r of glassState.op) { try { Q(r.v, "setOpaque:", !!r.o); } catch (e) {} }
+    glassState.bg = []; glassState.lbg = []; glassState.hid = []; glassState.op = []; glassState.last = "";
 }
 
 // ---------------------------------------------------------------- the picture
@@ -754,7 +868,7 @@ function nativeWatch(g, n) {               // every 0.4 s while it is shown
         Q(nat.lead, "setImage:", m === 3 ? nat.avB : nat.avS);
     if (m >= 1) natLeadLayout(m, changed);
     if (cfg.adapt && n % 3 === 0) adaptColors(false);
-    if (cfg.glass && changed && m >= 1) applyGlass(g);
+    if (cfg.glass && m >= 1) applyGlass(g);   // 每 0.4 秒跟着容器 bounds 更新玻璃尺寸；清底只在有变化时发生
     nat.lastMode = m;
     if (n < 160) after(0.4, () => nativeWatch(g, n + 1));
 }
