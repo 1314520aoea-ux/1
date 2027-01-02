@@ -128,7 +128,12 @@
 // 1.20：删掉横幅整套（liquidBanner / bannerHold 两个设置项、LBX 模块、UIView 触摸 hook、
 //   natPresent 的 startBig 特例、natKeepAlive/natAlertLarge 的横幅分支、设置页的「横幅」分组），
 //   代码回到「只用灵动岛元素」这一条路；设置页回到 19 项。
-const VERSION = "1.20";
+// 1.21（真机 1.20 两条）：① 插件详情里「YangJiiii（汉化修复：…」那段前缀删掉，作者只留「自殺劝阻接线员」；
+//   ② 「应用名颜色」这个设置其实一直看不到效果 —— 默认「展开为大号」时右侧显示的是「大号时的右侧文字」
+//   （默认 now，灰色），应用名只在收起时才显示，所以所有人（不只微信）展开后都看不到「微信」二字。
+//   现在：「大号时的右侧文字」**留空 = 显示应用名**（微信就显示微信），颜色走这个设置；该设置改名「右侧文字颜色」，
+//   并在设置页写明它管哪两处。默认值仍是 now，行为不变。
+const VERSION = "1.21";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -213,7 +218,9 @@ function loadSettings() {
     cfg.snowV = num("snowSpeed", 16, 120);              // pt/s：越小越"飘"，越大越"砸"
     cfg.orb = P("siriOrb") === true;                    // Siri 玻璃球样式（独立开关）
     cfg.orbGlow = num("orbGlow", 0, 100) / 100;
-    cfg.nowText = String(P("nowText") || "").trim() || DEF.nowText;
+    // 1.21：留空 = 大号时右侧显示应用名（原来是回退成 "now"）—— 想看到「微信」二字的人清空这一栏即可。
+    // P() 已经处理过"没设置过 -> DEF.nowText"，所以这里直接 trim：没设过是 "now"，清空了就是空串。
+    cfg.nowText = String(P("nowText") || "").trim();
     say(`设置:${cfg.big ? " 展开为大号," : ""} 文字自适应 ${cfg.adapt ? "开" : "关"}, 玻璃背景 ${cfg.glass ? "开" : "关"}${cfg.glass ? `(底色 ${f0(cfg.shade * 100)}%)` : ""}, ` +
         `玻璃球 ${cfg.orb ? "开(辉光 " + f0(cfg.orbGlow * 100) + "%)" : "关"}, ` +
         `雪花 ${cfg.snow ? "开 " + cfg.snowN + " 片, " + f0(cfg.snowV) + "pt/s" : "关"}, 显示 ${cfg.hold} 秒, 标题 ${cfg.titleSz}, 正文 ${cfg.bodySz}, ` +
@@ -385,7 +392,7 @@ function bannerRead(r, vc, land, hookMs) {
     if (releasedAt > 0) { say(`横幅 ${bid || "-"} 在上一条放行后 ${f2(now() - releasedAt)} 秒到达`); releasedAt = 0; }
     owner = p;
     iconSrc = r.icon || null;
-    natNotify(p, name, bid, msg || (title ? appName : null), accent);
+    natNotify(p, name, bid, msg || (title ? appName : null), accent, appName);
     after(1.2, () => natRelease(p, "1.2 秒时"));
 }
 
@@ -517,8 +524,11 @@ function natSwapText(p, t, c) {
 // the trailing side: the name (its colour) when small, the time text in grey when large
 function natTrailFor(m, tell) {
     if (!nat.trail || !nat.trailText) return;
-    const how = natSwapText(nat.trail, m === 3 ? cfg.nowText : nat.trailText, m === 3 ? curNowC() : curNameC(nat.trailC));
-    if (tell) say(`右侧${m === 3 ? "时间" : "名称"} (模式 ${m}, ${how})`);
+    // 1.21：大号时右侧文字留空 -> 显示应用名（用「右侧文字颜色」，不再是灰色 now）
+    const big = m === 3, txt = big ? (cfg.nowText || nat.trailText) : nat.trailText;
+    const col = (big && cfg.nowText) ? curNowC() : curNameC(nat.trailC);
+    const how = natSwapText(nat.trail, txt, col);
+    if (tell) say(`右侧${big ? "时间" : "名称"} (模式 ${m}, ${how})`);
 }
 
 function natAlertOff(why) {
@@ -564,7 +574,8 @@ function isDarkBg() { return cfg.adapt && adaptState.dark === true; }
 function curTitleC() { return (!cfg.adapt || cfg.titleFixed || isDarkBg()) ? cfg.titleC : (black(0.92) || cfg.titleC); }
 function curBodyC() { return (!cfg.adapt || cfg.bodyFixed || isDarkBg()) ? cfg.bodyC : (black(0.62) || cfg.bodyC); }
 function curNameC(accent) { if (cfg.nameFixed) return cfg.nameC; return (!cfg.adapt || isDarkBg()) ? (accent || white()) : (black(0.85) || white()); }
-function curNowC() { return (!cfg.adapt || isDarkBg()) ? grey() : (black(0.45) || grey()); }
+// 1.21：填了「右侧文字颜色」时，大号时右侧的 now 也用这个颜色（原来固定是灰色，那个设置等于白填）
+function curNowC() { if (cfg.nameFixed) return cfg.nameC; return (!cfg.adapt || isDarkBg()) ? grey() : (black(0.45) || grey()); }
 
 // 灵动岛那一块的屏幕快照（UIScreen 私有方法；取不到就退回 UIScreen.snapshot）
 function screenSnapshotImage(rect) {
@@ -679,7 +690,7 @@ function adaptColors(force) {
     if (m === 3) {
         if (k && k.prim) natSwapText(k.prim, last.primT || "", curTitleC());
         if (k && k.sec) natSwapText(k.sec, last.secT || " ", curBodyC());
-        natSwapText(nat.trail, cfg.nowText, curNowC());
+        natSwapText(nat.trail, cfg.nowText || nat.trailText, cfg.nowText ? curNowC() : curNameC(nat.trailC));
     } else {
         natSwapText(nat.trail, nat.trailText, curNameC(nat.trailC));
     }
@@ -1959,7 +1970,7 @@ function natPresent(icon, trailT, trailC, primT, secT, hold, own, bid, tag) {
     const lead = natImage(a.av ? (startBig ? avB : avS) : (startBig ? iB : iS)), mini = natImage(iS);
     const tt = trailT || "•", tc = curNameC(trailC || cfg.nameC || white());
     // opening large: the time text at once (the name, in its colour, would show while it grows)
-    const trail = natText(startBig ? cfg.nowText : tt, font(cfg.bodySz, true), startBig ? curNowC() : tc, 1);
+    const trail = natText(startBig ? (cfg.nowText || tt) : tt, font(cfg.bodySz, true), (startBig && cfg.nowText) ? curNowC() : tc, 1);
     const prim = primT ? natText(primT, font(cfg.titleSz, true), curTitleC(), 1) : null;
     const sec = primT ? natText(secT || " ", font(cfg.bodySz, false), curBodyC(), 2) : null;
     const cp = M(alloc("SBUISystemApertureContentProvider"), "init");
@@ -2006,13 +2017,15 @@ function natPresent(icon, trailT, trailC, primT, secT, hold, own, bid, tag) {
 }
 
 // a banner came: its picture, its name trailing, title and message when large
-function natNotify(p, name, bid, msg, accent) {
+function natNotify(p, name, bid, msg, accent, appName) {
     const t0 = now();
     const icon = bid ? natIconGet(bid, 2) : null;
     name = name || "Notification";
     if (msg) msg = msg.replace(/\s*\n+\s*/g, " ");
     nat.src = iconSrc;
-    const ok = natPresent(icon, cut(name, 10), accent, name, msg, cfg.hold, p, bid, "notification");
+    // 1.21：右侧那行小字在收起时显示「应用名」（微信），原来显示的是通知标题（张三）—— 设置里叫「应用名颜色」
+    // 却看不到应用名，就是因为这里给的是标题。没有应用名（header）时才退回标题。
+    const ok = natPresent(icon, cut(appName || name, 10), accent, name, msg, cfg.hold, p, bid, "notification");
     say(`通知 ${bid || "-"}: ${ok ? "已显示" : "未显示"} (${f0((now() - t0) * 1000)} ms)`);
     if (!ok) stockRestore(recFor(p), "no element");   // nothing on the island: the banner back
 }
