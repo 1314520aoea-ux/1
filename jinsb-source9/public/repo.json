@@ -33,7 +33,7 @@
    "description": "让通知在灵动岛里展开：应用图标、名称、标题和正文，点击打开通知，长按弹出系统通知卡片可直接回复。可选液态玻璃横幅：从灵动岛无缝展开成大圆角胶囊，通透黑玻璃带顶部深、底部浅的渐变与边缘折射，动画可随时用手势打断，点上滑关闭，新通知按到达顺序排队。也可让通知停在灵动岛里，配通透 Liquid Glass、岛内下雪与应用名外的柔和发光。",
    "section": "System",
    "file": "packages/com.yangjiii.island-1.19.json",
-   "sha256": "8026fa610c74b0f1d7fca7e44dca5b1bc556d49264fce9a37cd94886e11fa307",
+   "sha256": "4ef6e7cb2e580ab547bdc199cba09883d2c995415f6f8516a982ec162c2c6478",
    "icon": "icons/com.yangjiii.island.png"
   },
   {

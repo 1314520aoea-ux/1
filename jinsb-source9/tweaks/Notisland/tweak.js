@@ -2739,9 +2739,10 @@ function runTest() {
     const msg = (testN++ % 2) ? "A slightly longer message, to see whether two lines fit and nothing is cut off." : "Notisland is running 👋";
     const bid = "com.apple.Preferences";
     say("测试");
+    const effHold = cfg.banner ? (cfg.bannerHold || cfg.hold) : cfg.hold;
     if (cfg.banner) lbxPush({ title: "Notisland", body: msg, icon: natIconGet(bid, LBX_ICON * 3),
-        bid: bid, own: null, hold: cfg.bannerHold || cfg.hold });
-    natPresent(natIconGet(bid, 2), "Notisland", white(), "Notisland", msg, cfg.hold, null, bid, "test");
+        bid: bid, own: null, hold: effHold });
+    natPresent(natIconGet(bid, 2), "Notisland", white(), "Notisland", msg, effHold, null, bid, "test");
 }
 
 function offAll() {
