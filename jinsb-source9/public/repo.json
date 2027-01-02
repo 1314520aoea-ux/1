@@ -1,7 +1,18 @@
 {
  "name": "宁宴的插件源",
- "description": "微信插件 · 灵动岛通知",
+ "description": "微信插件 · 灵动岛通知 · 120Hz 高刷",
  "packages": [
+  {
+   "id": "com.ningyan.force120",
+   "name": "120Hz 高刷",
+   "version": "1.0",
+   "author": "自殺劝阻接线员 (https://t.me/Cc_12578)",
+   "description": "滚动与动画时请求 120Hz，并显示实时帧率",
+   "section": "System",
+   "file": "packages/com.ningyan.force120-1.0.json",
+   "sha256": "2e86b49da09ca0b1c869541c31795c483c69b2a0f2ea6ac5ddf1606a7f96302e",
+   "icon": "icons/com.ningyan.force120.png"
+  },
   {
    "id": "com.yangjiii.island",
    "name": "灵动岛通知",

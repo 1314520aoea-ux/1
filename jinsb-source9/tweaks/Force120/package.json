@@ -1,0 +1,32 @@
+{
+ "id": "com.ningyan.force120",
+ "name": "120Hz 高刷",
+ "version": "1.0",
+ "author": "自殺劝阻接线员 (https://t.me/Cc_12578)",
+ "section": "System",
+ "description": "滚动与动画时请求 120Hz，并显示实时帧率",
+ "prefs": [
+  {
+   "key": "apps",
+   "title": "App 内 120Hz",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "home",
+   "title": "主屏幕 120Hz",
+   "kind": "switch",
+   "default": false
+  },
+  {
+   "key": "fps",
+   "title": "显示实时帧率",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "kind": "note",
+   "title": "App 内 120Hz 对新打开的 App 生效，请先关掉已打开的 App 再打开"
+  }
+ ]
+}
