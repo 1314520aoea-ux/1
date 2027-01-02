@@ -1,10 +1,10 @@
 {
  "id": "com.yangjiii.island",
  "name": "灵动岛通知",
- "version": "1.17",
+ "version": "1.18",
  "author": "YangJiiii（汉化修复：自殺劝阻接线员 https://t.me/Cc_12578）",
  "section": "System",
- "description": "通知不上岛，直接铺成一条液态玻璃横幅：半透明毛玻璃、边缘高光、一圈光晕，图标/标题/正文完整不截断，高度随消息长短自适应，多条排队不互相覆盖，点按开 App、上滑提前收起，深浅色都跟系统走。也可以只用灵动岛：通透 Liquid Glass、岛内下雪、Siri 玻璃球光晕，字号颜色位置全可调。",
+ "description": "通知显示在灵动岛：左侧图标、右侧名称，展开显示标题和正文；点击打开通知，长按弹出带微信操作的长按卡片（可直接回复）；可设显示时长 2–30 秒、字号、图标尺寸、颜色；通透 Liquid Glass（底色浓度可调，0 = 纯玻璃）、文字随背景明暗自适应、只在灵动岛胶囊内下雪（密度与下落速度可调，积雪落在胶囊真底部，连续来通知也照样下）、Siri 玻璃球光晕（独立开关 + 辉光范围可调，收起时跟着一起消失）。",
  "prefs": [
   {
    "key": "nativeBig",
@@ -144,65 +144,6 @@
    "title": "大号显示时右侧文字",
    "kind": "text",
    "default": "now"
-  },
-  {
-   "kind": "note",
-   "title": "—— 液态玻璃横幅（1.17） ——"
-  },
-  {
-   "key": "bannerMode",
-   "title": "液态玻璃横幅（向下展开，多行完整显示）",
-   "kind": "switch",
-   "default": false
-  },
-  {
-   "key": "bannerHold",
-   "title": "横幅停留时长（秒）",
-   "kind": "slider",
-   "default": 5,
-   "min": 2,
-   "max": 15,
-   "step": 1
-  },
-  {
-   "kind": "note",
-   "title": "—— 标题 / 正文微调偏移（横幅模式，0 = 不调整） ——"
-  },
-  {
-   "key": "offTX",
-   "title": "标题左右偏移（pt）",
-   "kind": "slider",
-   "default": 0,
-   "min": -30,
-   "max": 30,
-   "step": 1
-  },
-  {
-   "key": "offTY",
-   "title": "标题上下偏移（pt）",
-   "kind": "slider",
-   "default": 0,
-   "min": -12,
-   "max": 12,
-   "step": 1
-  },
-  {
-   "key": "offBX",
-   "title": "正文左右偏移（pt）",
-   "kind": "slider",
-   "default": 0,
-   "min": -30,
-   "max": 30,
-   "step": 1
-  },
-  {
-   "key": "offBY",
-   "title": "正文上下偏移（pt）",
-   "kind": "slider",
-   "default": 0,
-   "min": -12,
-   "max": 12,
-   "step": 1
   },
   {
    "key": "test",
