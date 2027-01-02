@@ -28,12 +28,12 @@
   {
    "id": "com.yangjiii.island",
    "name": "灵动岛通知",
-   "version": "1.18",
+   "version": "1.19",
    "author": "YangJiiii（汉化修复：自殺劝阻接线员 https://t.me/Cc_12578）",
-   "description": "通知显示在灵动岛：左侧图标、右侧名称，展开显示标题和正文；点击打开通知，长按弹出带微信操作的长按卡片（可直接回复）；可设显示时长 2–30 秒、字号、图标尺寸、颜色；通透 Liquid Glass（底色浓度可调，0 = 纯玻璃）、文字随背景明暗自适应、只在灵动岛胶囊内下雪（密度与下落速度可调，积雪落在胶囊真底部，连续来通知也照样下）、Siri 玻璃球光晕（独立开关 + 辉光范围可调，收起时跟着一起消失）。",
+   "description": "让通知在灵动岛里展开：应用图标、名称、标题和正文，点击打开通知，长按弹出系统通知卡片可直接回复。可选液态玻璃横幅：从灵动岛无缝展开成大圆角胶囊，通透黑玻璃带顶部深、底部浅的渐变与边缘折射，动画可随时用手势打断，点上滑关闭，新通知按到达顺序排队。也可让通知停在灵动岛里，配通透 Liquid Glass、岛内下雪与应用名外的柔和发光。",
    "section": "System",
-   "file": "packages/com.yangjiii.island-1.18.json",
-   "sha256": "43546901b638895c5a9208dcb4a23c734cc4fafa68c01ba450c4ba43db2ae4bb",
+   "file": "packages/com.yangjiii.island-1.19.json",
+   "sha256": "8026fa610c74b0f1d7fca7e44dca5b1bc556d49264fce9a37cd94886e11fa307",
    "icon": "icons/com.yangjiii.island.png"
   },
   {

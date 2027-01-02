@@ -119,7 +119,22 @@
 //   撤掉横幅整套；同时修「用户主动收起时雪与球不跟着走」——nativeHide() 里原本只有横幅那条分支，
 //   上滑只撤了横幅卡片，雪（独立窗口 + CA 动画）与光晕（另一个独立窗口）挂在各自的到点计时器上，
 //   于是继续在屏幕上跑。现在这三样由同一处收尾。
-const VERSION = "1.18";
+// 1.19（真机 1.18 需求：要另一种横幅，但要「原生、精致、克制」）：
+//   横幅重做一遍，跟 1.17 那版不是一回事，见下面 LBX 段的注释。四条关键差别：
+//   1) 无缝：展开动画的起点是「灵动岛中心 + 与岛同高」的同一个胶囊（transform.scale / position /
+//      cornerRadius 三条 CASpringAnimation 一起插值）—— 视觉上是「同一块玻璃变高变宽」，不是「岛里
+//      飞出来一张卡片」。值一律 NSValue 装箱：CA 的 fromValue:/toValue: 是 id，裸数组会被当成
+//      NSArray，render server 那边 CGRectValue 就是 unrecognized selector（1.17 那版正是裸数组）。
+//   2) 通透黑玻璃 + 顶部深底部浅 + 边缘折射：UIGlassEffect(clear) 打底，再叠三层不同透明度的黑（0.62/0.40/0.24）
+//      做出由上到下的渐变，外圈 0.9pt 半白描边 + 内圈 0.6pt 暗边。不用 CAGradientLayer（setColors: 要 CGColor
+//      数组，桥接层拿不到数组元素的 CFTypeRef，渲染时崩），所以渐变是三层 view 叠加 —— 底下有模糊，看不出接缝。
+//   3) 可打断：动画全在 CA 上；手势只 hook touchesBegan:/touchesEnded:/touchesCancelled:（不 hook 每帧的
+//      touchesMoved），上滑 >24pt 立即 lbxDismiss()，不等动画走完。
+//   4) 不堆叠：LBX.queue 先进先出，一条收起动画结束才显示下一条；正文最多两行，高度按行数在 66/84 之间。
+//   与系统元素的关系：系统元素照旧建（点击、长按、锁屏都靠它），但**不展开为大号**（否则那张 412x96 的
+//   系统胶囊会从横幅上沿露出来一条）；横幅点了走 natDefaultAction / natOpenApp，所以「查看全文」
+//   能直接落到对应聊天窗口。
+const VERSION = "1.19";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -170,7 +185,8 @@ function app() { return Q(K("UIApplication"), "sharedApplication"); }
 // ---------------------------------------------------------------- settings
 const DEF = { nativeBig: true, hold: 4, natTitle: 14, natBody: 13, natIcon: 20, natIconBig: 30,
               natTitleColor: "", natBodyColor: "", natNameColor: "", nowText: "now", test: false, adaptText: true, glassBg: true,
-              glassShade: 35, snow: true, snowRate: 22, snowSpeed: 46, siriOrb: false, orbGlow: 55 };
+              glassShade: 35, snow: true, snowRate: 22, snowSpeed: 46, siriOrb: false, orbGlow: 55,
+              liquidBanner: false, bannerHold: 5 };
 const cfg = {};
 function P(k) { const v = pref(k); return v === undefined || v === null ? DEF[k] : v; }
 function num(k, lo, hi) { const v = Number(P(k)); return Math.max(lo, Math.min(hi, isFinite(v) ? v : DEF[k])); }
@@ -204,9 +220,12 @@ function loadSettings() {
     cfg.snowV = num("snowSpeed", 16, 120);              // pt/s：越小越"飘"，越大越"砸"
     cfg.orb = P("siriOrb") === true;                    // Siri 玻璃球样式（独立开关）
     cfg.orbGlow = num("orbGlow", 0, 100) / 100;
+    cfg.banner = P("liquidBanner") === true;             // 1.19：液态玻璃横幅（默认关）
+    cfg.bannerHold = num("bannerHold", 2, 12);           // 横幅自己的停留时长
     cfg.nowText = String(P("nowText") || "").trim() || DEF.nowText;
     say(`设置:${cfg.big ? " 展开为大号," : ""} 文字自适应 ${cfg.adapt ? "开" : "关"}, 玻璃背景 ${cfg.glass ? "开" : "关"}${cfg.glass ? `(底色 ${f0(cfg.shade * 100)}%)` : ""}, ` +
         `玻璃球 ${cfg.orb ? "开(辉光 " + f0(cfg.orbGlow * 100) + "%)" : "关"}, ` +
+        (cfg.banner ? `横幅 开(${f0(cfg.bannerHold)} 秒), ` : "") +
         `雪花 ${cfg.snow ? "开 " + cfg.snowN + " 片, " + f0(cfg.snowV) + "pt/s" : "关"}, 显示 ${cfg.hold} 秒, 标题 ${cfg.titleSz}, 正文 ${cfg.bodySz}, ` +
         `图标 ${cfg.szS} / ${cfg.szB}, 名称颜色 ${cfg.nameC ? "固定" : "取图标主色"}`);
 }
@@ -522,6 +541,9 @@ function nativeHide(why) {
     const a = nat.assert, el = nat.el;
     snowStop(why);                         // 1.14：雪花随通知结束而停
     orbHide(why);                          // 1.15：玻璃球光晕一起收
+    // 1.19：横幅模式下横幅是用户看到的那一条 —— 用户动作（点击/上滑/长按）要立刻跟着走，
+    // 到点收起由横幅自己的时长决定，不用跟着元素走。
+    if (cfg.banner && /^(点击|长按|上滑|全部|插件关闭)/.test(String(why || ""))) { try { lbxHideAll(why); } catch (e) {} }
     natBadgeDrop();                        // 角标是插件加的，不能留在系统的 leading 视图上
     natAlertOff(why);
     nat.assert = nat.owner = nat.bid = nat.host = null;
@@ -1398,8 +1420,10 @@ function snowStop(why) {
         }
     } catch (e) {}
     after(0.45, () => {
-        if (snowState.layers.length || snowState.gen) return;    // 期间又开了新的一场，别把新的一场关掉
+        // 1.19：上一代雪片无论如何都要摘掉 —— 原来这里先 `return` 掉整段，新的一场雪在 0.45 秒内
+        // 起来时（连续通知最常见）上一代就永远留在渲染树里，下一场把窗口 alpha 调回 1 时它们又冒出来。
         for (const l of ls) { try { Q(l, "removeFromSuperlayer"); } catch (e) {} }
+        if (snowState.layers.length || snowState.gen) return;    // 期间又开了新的一场：窗口/遮罩/alpha 交给它
         // 1.18：遮罩本身也是一个 CAShapeLayer，一直挂在宿主 layer 的 mask 上。
         // 只把雪片摘掉、遮罩留着的话，它仍然会按最后一条 path 留在渲染树里 —— 收起之后那块
         // 胶囊形状的遮罩还在，视觉上就是"雪停了但还有个东西罩着"。这里连它一起摘掉，下一场重新建。
@@ -1413,6 +1437,569 @@ function snowStop(why) {
     });
 }
 
+// ---------------------------------------------------------------- 液态玻璃横幅（1.19，独立开关 liquidBanner）
+// 需求（真机 1.18 反馈）：
+//   * 从灵动岛**无缝融合**展开成大圆角胶囊横幅（起点就是灵动岛本身，没有缝、没有跳）
+//   * 通透黑色液态玻璃：不是毛玻璃糊一层，而是能看见背后内容的暗玻璃
+//   * 顶部深、底部浅的渐变
+//   * 边缘真实折射（外圈极细高光 + 内圈暗边，光从上方打下来）
+//   * 动画丝滑有弹性，且**随时可被手势打断**
+//   * 点按直达 App / 聊天窗口，"查看全文"只是提示；上滑关闭
+//   * 新通知按到达顺序排队，不堆叠
+//
+// 为什么自建窗口：系统元素的展开高度由 SpringBoard 布局规格卡在 ~96pt，且内容是系统给的，
+// 做不出渐变与折射。所以横幅是自己的 UIWindow（层级 Aperture + 2）；而系统元素在横幅模式下
+// **不再展开为大号**（natPresent 里 startBig = cfg.big && !cfg.banner），只留一个 idle 尺寸的岛，
+// 藏在横幅起点下面 —— 否则系统那张 412x96 的胶囊会在横幅上沿露出来一条。
+//
+// 结构（每一层都只有一个作用，改哪一层都不会牵连别的层）：
+//   window  只盖住"卡片 + 6pt 余量"那块区域，自己接触摸（1.17 是全屏窗口并把触摸交给元素，
+//           可元素被 alpha 0 之后 UIKit 的 hitTest 直接跳过它，手势根本收不到）
+//     host  = rootViewController.view，撑满窗口
+//       card  唯一被动画的层（transform.scale + position + cornerRadius），投影也挂在它的 layer 上
+//         glass  UIGlassEffect(clear) 通透玻璃，clipsToBounds 把内容裁在胶囊里
+//         veil   三层不同透明度的黑：0-46% 0.62 / 46-78% 0.40 / 78-100% 0.24（顶部深、底部浅）
+//         rimL   0.9pt 半白描边（外圈高光，光从上方来）
+//         rimD   0.6pt 半黑暗描边（内圈折射）
+//         图标 / 标题（单行）/ 正文（最多两行）/ "查看全文 ›"
+//
+// 四个要点：
+//   1) 无缝：卡片的起点是「灵动岛中心 + 与岛同高的同一个胶囊」（scale = 岛高 / 卡片高），用
+//      CASpringAnimation 把 transform.scale / position / cornerRadius 三条一起插值 —— 视觉上是
+//      同一块玻璃在长大。用高度而不是宽度对齐：灵动岛宽 125、卡片宽 412，按宽度对齐只有 0.30 太扁，
+//      按高度对齐是 0.42-0.56，横向摊开的量正好是「岛张开成胶囊」那一下。
+//   2) 渐变：不用 CAGradientLayer（setColors: 要 CGColor 数组，桥接层对数组元素拿不到 CFTypeRef，
+//      渲染时会对非 CGColor 对象发消息而崩），用三层 view 叠出来；底下有模糊，接缝看不出来。
+//   3) 值要装箱：CA 的 fromValue:/toValue: 是 id，直接传 [x,y,w,h] 会被桥接层当成 NSArray，
+//      到 render server 那边 `-[__NSArrayI CGRectValue]` 就是 unrecognized selector。CGRect/CGPoint
+//      一律先 NSValue 装好（1.17 那版这里是裸数组，是个隐患）。
+//   4) 打断：动画全在 CA 上，脚本一帧都不刷；手势只 hook touchesBegan / touchesEnded /
+//      touchesCancelled（一次触摸各一次），不碰每帧的 touchesMoved，所以不拖累主线程。
+//
+// 触摸（与系统一致）：点按 → 通知自己的默认动作（能直接进对应聊天窗口），退化为打开 App；
+// 按住 >0.45 秒再松手 → 系统长按卡片（可回复）；上滑 >24pt → 立刻收起。
+const LBX = {
+    win: null, view: null, card: null, gen: 0,
+    queue: [], data: null,
+    glass: null, veil: [], rimL: null, rimD: null,
+    icon: null, title: null, body: null, more: null,
+    size: [0, 0], shownAt: 0, live: false,
+    touch: { y0: 0, x0: 0, t0: 0, down: false },
+};
+const LBX_PAD_X = 16, LBX_PAD_TOP = 14, LBX_PAD_BOTTOM = 14, LBX_ICON = 38, LBX_ICON_GAP = 12;
+const LBX_PAD_EDGE = 6;                       // 窗口比卡片大一圈：留给外面那层很淡的投影
+const LBX_RADIUS_MAX = 44;                    // 胶囊半径上限（两行高度时正好是 h/2）
+
+// 文本高度：离屏 UILabel 当量尺（JS 字符串是原始值、没有 .call，不能直接对它发消息）
+let lbxRulerCache = null;
+function lbxRuler() {
+    if (lbxRulerCache) return lbxRulerCache;
+    const L = K("UILabel");
+    if (!L) return null;
+    let l = null;
+    try { l = M(M(L, "alloc"), "init"); } catch (e) {}
+    if (!l) return null;
+    Q(l, "setNumberOfLines:", 0);
+    Q(l, "setLineBreakMode:", 0);
+    lbxRulerCache = l;
+    return l;
+}
+function lbxTextH(s, f, w, maxLines) {
+    if (!s) return 0;
+    const l = lbxRuler();
+    const n = maxLines || 0;
+    if (l && f) {
+        try {
+            Q(l, "setFont:", f);
+            Q(l, "setText:", s);
+            const r = Q(l, "textRectForBounds:limitedToNumberOfLines:", [0, 0, w, 4096], n);
+            if (Array.isArray(r) && r[3] > 0) return Math.ceil(r[3]);
+        } catch (e) {}
+    }
+    // 量不出来就按字宽估：中文 1 em、ASCII 0.55 em
+    let em = 0;
+    try { for (const ch of String(s)) em += ch.charCodeAt(0) > 0x2e80 ? 1 : 0.55; } catch (e) { em = String(s).length; }
+    const cw = (cfg.bodySz || 13) * 1.0;
+    const per = Math.max(4, w / Math.max(6, cw));
+    let lines = Math.max(1, Math.ceil(em / per));
+    if (n > 0 && lines > n) lines = n;
+    return Math.ceil(lines * Math.max(10, (cfg.bodySz || 13) * 1.34));
+}
+// 一条横幅：图标 / 标题 / 正文（最多两行）三者取高 + 上下留白
+function lbxMeasure(w, title, body) {
+    const tf = font(cfg.titleSz + 1, true);
+    const bf = font(cfg.bodySz, false);
+    const tx = LBX_PAD_X + LBX_ICON + LBX_ICON_GAP;
+    const tw = w - tx - LBX_PAD_X;
+    const ttw = Math.max(90, tw - 66);                        // 标题让出右上角"查看全文"
+    let tH = lbxTextH(title, tf, ttw, 1) || Math.ceil((cfg.titleSz + 1) * 1.34);
+    let bH = 0;
+    if (body) bH = lbxTextH(body, bf, tw, 2) || Math.ceil(cfg.bodySz * 1.34);
+    tH = Math.min(tH, Math.ceil((cfg.titleSz + 1) * 1.45));   // 标题恒一行
+    bH = Math.min(bH, Math.ceil(cfg.bodySz * 1.45 * 2));      // 正文最多两行
+    const text = tH + (body ? 3 + bH : 0);
+    const inner = Math.max(LBX_ICON, text);
+    return Math.ceil(LBX_PAD_TOP + inner + LBX_PAD_BOTTOM);
+}
+function lbxWidth() {
+    const W = device.width || 440;
+    return Math.min(W - 24, 412);
+}
+// 灵动岛本身那一块（横幅的起点，也是"无缝"的关键）
+function lbxIsland() {
+    islandRect();
+    const r = islandR, W = device.width || 440;
+    if (Array.isArray(r) && r[2] > 40 && r[3] > 18) return [r[0], r[1], r[2], r[3]];
+    return [Math.round(W / 2 - 62), 11, 124, 37];
+}
+// 目标矩形：宽度与灵动岛展开一致，纵向从灵动岛顶开始往下长（起点/终点共用同一个顶边 → 无缝）
+function lbxRect(w, h) {
+    const W = device.width || 440;
+    const isl = lbxIsland();
+    return [Math.round((W - w) / 2), Math.round(isl[1]), w, Math.round(h)];
+}
+// 宿主窗口：只盖住"卡片 + 余量"那块区域（不是全屏），并且**自己接触摸**
+function lbxHost(w, h) {
+    const r = lbxRect(w, h);
+    const frame = [r[0] - LBX_PAD_EDGE, r[1] - LBX_PAD_EDGE, w + LBX_PAD_EDGE * 2, h + LBX_PAD_EDGE * 2];
+    if (LBX.win && LBX.view) {
+        try { Q(LBX.win, "setFrame:", frame); } catch (e) {}
+        try { Q(LBX.view, "setFrame:", [0, 0, frame[2], frame[3]]); } catch (e) {}
+        return LBX.view;
+    }
+    const scene = snowScene();
+    if (!scene) { say("横幅: 没有 windowScene"); return null; }
+    const W = K("UIWindow"), VC = K("UIViewController");
+    if (!W || !VC) return null;
+    let lvl = null;
+    try {
+        for (const w2 of list(Q(app(), "windows"))) {
+            if (!/Aperture/i.test(cname(w2) || "")) continue;
+            const l = Q(w2, "windowLevel");
+            if (typeof l === "number" && (lvl === null || l > lvl)) lvl = l;
+        }
+    } catch (e) {}
+    const useLvl = (lvl === null ? 1000 : lvl) + 2;
+    let win = null;
+    try { win = M(alloc("UIWindow"), "initWithWindowScene:", scene); } catch (e) {}
+    if (!win) { say("横幅: 建窗口失败"); return null; }
+    Q(win, "setWindowLevel:", useLvl);
+    Q(win, "setOpaque:", false);
+    Q(win, "setBackgroundColor:", Q(K("UIColor"), "clearColor"));
+    Q(win, "setUserInteractionEnabled:", true);          // 1.19：自己接触摸（点击 / 上滑）
+    Q(win, "setFrame:", frame);
+    const vc = M(alloc("UIViewController"), "init");
+    if (vc) Q(win, "setRootViewController:", vc);
+    const v = vc ? Q(vc, "view") : null;
+    if (!v) return null;
+    Q(v, "setBackgroundColor:", Q(K("UIColor"), "clearColor"));
+    Q(v, "setFrame:", [0, 0, frame[2], frame[3]]);
+    Q(v, "setUserInteractionEnabled:", true);
+    Q(Q(v, "layer"), "setMasksToBounds:", false);
+    Q(win, "setHidden:", true);
+    LBX.win = win; LBX.view = v;
+    say(`横幅: 窗口已建 层级 ${f0(useLvl)} ${f0(frame[2])}x${f0(frame[3])}`);
+    return v;
+}
+// 圆角矩形的 CGPath：让 bp 活着，它的 CGPath 才一直有效（1.16 的教训）
+const lbxPaths = {};
+function lbxPath(w, h, r) {
+    const key = f0(w) + "x" + f0(h) + "r" + f0(r);
+    const had = lbxPaths[key];
+    if (had) return had.cg;
+    let bp = null;
+    try { bp = Q(K("UIBezierPath"), "bezierPathWithRoundedRect:cornerRadius:", [0, 0, w, h], r); } catch (e) { bp = null; }
+    if (!bp) return null;
+    let cg = null;
+    try { cg = Q(bp, "CGPath"); } catch (e) { cg = null; }
+    lbxPaths[key] = { bp, cg };
+    return cg;
+}
+// 颜色要长期持有（兜住 UIColor 才能兜住它的 CGColor）；inkCg 只给 CGColor，这里要整个 UIColor
+const inkUIColor = {};
+function inkColor(key, make) {
+    const c = inkUIColor[key];
+    if (c) return c;
+    let out = null;
+    try { out = make(); } catch (e) { out = null; }
+    if (out) inkUIColor[key] = out;
+    return out;
+}
+// 卡片本体：通透黑玻璃 + 三层渐变面 + 边缘折射 + 图标/标题/正文/"查看全文"
+function lbxBuild(host, w, h, radius) {
+    const VE = K("UIVisualEffectView"), V = K("UIView"), L = K("UILabel"), IV = K("UIImageView");
+    if (!V) return null;
+    let card = null;
+    try { card = M(M(V, "alloc"), "init"); } catch (e) { card = null; }
+    if (!card) return null;
+    Q(card, "setFrame:", [LBX_PAD_EDGE, LBX_PAD_EDGE, w, h]);
+    Q(card, "setUserInteractionEnabled:", false);        // 触摸留给 host，命中判定只看 host
+    Q(host, "addSubview:", card);
+    // 投影挂在卡片自己的 layer 上：卡片在动，影子跟着动；不用再单开一层空 view（空 view 的阴影是画不出来的）
+    try {
+        const cl = Q(card, "layer");
+        Q(cl, "setCornerRadius:", radius);
+        Q(cl, "setMasksToBounds:", false);
+        Q(cl, "setShadowColor:", inkCg("lbxShadow", () => Q(Q(K("UIColor"), "blackColor"), "colorWithAlphaComponent:", 1)));
+        Q(cl, "setShadowOpacity:", 0.34);
+        Q(cl, "setShadowRadius:", 16);
+        Q(cl, "setShadowOffset:", [0, 7]);
+        const sp = lbxPath(w, h, radius);
+        if (sp) Q(cl, "setShadowPath:", sp);
+    } catch (e) {}
+    // 1) 通透玻璃：UIGlassEffect(clear) 最能透出背后的内容；取不到退 UIBlurEffect(系统薄材质)，再取不到就一层无色 view
+    let eff = null;
+    try {
+        const G = K("UIGlassEffect");
+        if (G) { const e = T(G, "effectWithStyle:", 1); if (e !== FAIL && e) eff = e; }
+        if (!eff) {
+            const B = K("UIBlurEffect");
+            if (B) { const e = T(B, "effectWithStyle:", 9); if (e !== FAIL && e) eff = e; }
+        }
+    } catch (e) {}
+    let glass = null;
+    try { if (VE && eff) glass = M(M(VE, "alloc"), "initWithEffect:", eff); } catch (e) { glass = null; }
+    if (!glass) { try { glass = M(M(V, "alloc"), "init"); } catch (e) { glass = null; } }
+    if (glass) {
+        Q(glass, "setFrame:", [0, 0, w, h]);
+        Q(glass, "setUserInteractionEnabled:", false);
+        Q(glass, "setClipsToBounds:", true);              // 内容裁在胶囊里：展开过程中的文字是被"揭开"的
+        try {
+            const gl = Q(glass, "layer");
+            Q(gl, "setCornerRadius:", radius);
+            Q(gl, "setMasksToBounds:", true);
+        } catch (e) {}
+        Q(card, "addSubview:", glass);
+    }
+    // 2) 渐变：顶部深、底部浅，三段叠（0-46% / 46-78% / 78-100%），底下有模糊，接缝看不出来
+    const veils = [];
+    const stops = [
+        { top: 0.00, bot: 0.46, a: 0.62 },
+        { top: 0.46, bot: 0.78, a: 0.40 },
+        { top: 0.78, bot: 1.00, a: 0.24 },
+    ];
+    for (const s of stops) {
+        let row = null;
+        try { row = M(M(V, "alloc"), "init"); } catch (e) { row = null; }
+        if (!row) continue;
+        const y0 = Math.round(h * s.top), y1 = Math.round(h * s.bot);
+        Q(row, "setFrame:", [0, y0, w, Math.max(1, y1 - y0)]);
+        Q(row, "setUserInteractionEnabled:", false);
+        Q(row, "setBackgroundColor:", inkColor(`lbxVeil:${f2(s.a)}`, () => Q(Q(K("UIColor"), "blackColor"), "colorWithAlphaComponent:", s.a)));
+        Q(card, "addSubview:", row);
+        veils.push(row);
+    }
+    // 3) 边缘折射：外圈一道 0.9pt 的亮线（光从上方打下来，所以上亮下暗），内圈一道极淡的暗边
+    let rimL = null, rimD = null;
+    try { rimL = M(M(V, "alloc"), "init"); } catch (e) { rimL = null; }
+    if (rimL) {
+        Q(rimL, "setFrame:", [0, 0, w, h]);
+        Q(rimL, "setUserInteractionEnabled:", false);
+        Q(rimL, "setBackgroundColor:", null);
+        try {
+            const rl = Q(rimL, "layer");
+            Q(rl, "setCornerRadius:", radius);
+            Q(rl, "setMasksToBounds:", true);
+            Q(rl, "setBorderWidth:", 0.9);
+            Q(rl, "setBorderColor:", inkCg("lbxRimL", () => Q(white(), "colorWithAlphaComponent:", 0.34)));
+        } catch (e) {}
+        Q(card, "addSubview:", rimL);
+    }
+    try { rimD = M(M(V, "alloc"), "init"); } catch (e) { rimD = null; }
+    if (rimD) {
+        Q(rimD, "setFrame:", [0.5, 0.5, Math.max(1, w - 1), Math.max(1, h - 1)]);
+        Q(rimD, "setUserInteractionEnabled:", false);
+        Q(rimD, "setBackgroundColor:", null);
+        try {
+            const rd = Q(rimD, "layer");
+            Q(rd, "setCornerRadius:", Math.max(4, radius - 0.5));
+            Q(rd, "setMasksToBounds:", true);
+            Q(rd, "setBorderWidth:", 0.6);
+            Q(rd, "setBorderColor:", inkCg("lbxRimD", () => Q(Q(K("UIColor"), "blackColor"), "colorWithAlphaComponent:", 0.30)));
+        } catch (e) {}
+        Q(card, "addSubview:", rimD);
+    }
+    // 4) 图标
+    const tx = LBX_PAD_X + LBX_ICON + LBX_ICON_GAP;
+    const tw = w - tx - LBX_PAD_X;
+    let icon = null;
+    try { icon = IV ? M(M(IV, "alloc"), "init") : null; } catch (e) { icon = null; }
+    if (icon) {
+        Q(icon, "setFrame:", [LBX_PAD_X, LBX_PAD_TOP, LBX_ICON, LBX_ICON]);
+        Q(icon, "setContentMode:", 2);
+        Q(icon, "setUserInteractionEnabled:", false);
+        try {
+            const il = Q(icon, "layer");
+            Q(il, "setCornerRadius:", LBX_ICON * 0.245);
+            Q(il, "setMasksToBounds:", true);
+        } catch (e) {}
+        Q(card, "addSubview:", icon);
+    }
+    // 5) 标题（单行）
+    const tH = Math.ceil((cfg.titleSz + 1) * 1.34);
+    let title = null;
+    try { title = L ? M(M(L, "alloc"), "init") : null; } catch (e) { title = null; }
+    if (title) {
+        Q(title, "setFrame:", [tx, LBX_PAD_TOP - 1, Math.max(60, tw - 66), tH + 4]);
+        Q(title, "setNumberOfLines:", 1);
+        Q(title, "setLineBreakMode:", 4);
+        Q(title, "setUserInteractionEnabled:", false);
+        Q(card, "addSubview:", title);
+    }
+    // 6) 正文（最多两行）
+    let body = null;
+    try { body = L ? M(M(L, "alloc"), "init") : null; } catch (e) { body = null; }
+    if (body) {
+        const by = LBX_PAD_TOP + tH + 2;
+        Q(body, "setFrame:", [tx, by, tw, Math.max(1, h - LBX_PAD_BOTTOM - by)]);
+        Q(body, "setNumberOfLines:", 2);
+        Q(body, "setLineBreakMode:", 4);
+        Q(body, "setUserInteractionEnabled:", false);
+        Q(card, "addSubview:", body);
+    }
+    // 7) 右上角"查看全文"（只是提示，整块都可点）
+    let more = null;
+    try { more = L ? M(M(L, "alloc"), "init") : null; } catch (e) { more = null; }
+    if (more) {
+        Q(more, "setFrame:", [w - LBX_PAD_X - 62, LBX_PAD_TOP - 1, 62, Math.ceil((cfg.bodySz - 1) * 1.4)]);
+        Q(more, "setTextAlignment:", 2);
+        Q(more, "setNumberOfLines:", 1);
+        Q(more, "setFont:", font(cfg.bodySz - 1, false));
+        Q(more, "setUserInteractionEnabled:", false);
+        Q(card, "addSubview:", more);
+    }
+    LBX.card = card; LBX.glass = glass; LBX.veil = veils; LBX.rimL = rimL; LBX.rimD = rimD;
+    LBX.icon = icon; LBX.title = title; LBX.body = body; LBX.more = more;
+    return card;
+}
+// 文字配色：黑玻璃上恒为浅色（通透黑玻璃不需要跟着深浅色翻字，翻成黑字反而看不清）
+function lbxPaint(data) {
+    if (!data) return;
+    const tCol = cfg.titleFixed ? cfg.titleC : white();
+    const bCol = cfg.bodyFixed ? cfg.bodyC : Q(white(), "colorWithAlphaComponent:", 0.72);
+    const mCol = cfg.nameFixed ? cfg.nameC : Q(white(), "colorWithAlphaComponent:", 0.50);
+    try {
+        if (LBX.title) { Q(LBX.title, "setText:", data.title || ""); Q(LBX.title, "setFont:", font(cfg.titleSz + 1, true)); Q(LBX.title, "setTextColor:", tCol); }
+        if (LBX.body) { Q(LBX.body, "setText:", data.body || ""); Q(LBX.body, "setFont:", font(cfg.bodySz, false)); Q(LBX.body, "setTextColor:", bCol); }
+        if (LBX.more) { Q(LBX.more, "setText:", data.body ? "查看全文 ›" : ""); Q(LBX.more, "setTextColor:", mCol); }
+    } catch (e) { say("横幅: 上色失败 " + e); }
+    try {
+        if (LBX.icon) {
+            Q(LBX.icon, "setImage:", data.icon || null);
+            Q(LBX.icon, "setBackgroundColor:", data.icon ? null : Q(white(), "colorWithAlphaComponent:", 0.10));
+        }
+    } catch (e) {}
+}
+// 结构体要装箱：CA 的 fromValue:/toValue: 是 id，裸数组会被当成 NSArray，渲染时 CGRectValue 就是 unrecognized selector
+function lbxRectVal(r) { try { return Q(K("NSValue"), "valueWithCGRect:", r); } catch (e) { return null; } }
+function lbxPtVal(p) { try { return Q(K("NSValue"), "valueWithCGPoint:", p); } catch (e) { return null; } }
+// 弹性动画：CA 的弹簧，脚本只发一次消息
+function lbxSpring(layer, key, from, to, damping, stiffness) {
+    if (from === null || from === undefined || to === null || to === undefined) return false;
+    try {
+        const S = K("CASpringAnimation");
+        if (S) {
+            const a = Q(S, "animationWithKeyPath:", key);
+            if (a) {
+                Q(a, "setFromValue:", from);
+                Q(a, "setToValue:", to);
+                Q(a, "setMass:", 1);
+                Q(a, "setStiffness:", stiffness || 340);
+                Q(a, "setDamping:", damping || 26);
+                Q(a, "setInitialVelocity:", 0);
+                const d = Q(a, "settlingDuration");
+                Q(a, "setDuration:", typeof d === "number" && d > 0 ? d : 0.5);
+                Q(a, "setRemovedOnCompletion:", true);
+                Q(layer, "addAnimation:forKey:", a, key);
+                return true;
+            }
+        }
+        const A = K("CABasicAnimation");
+        if (!A) return false;
+        const a = Q(A, "animationWithKeyPath:", key);
+        if (!a) return false;
+        Q(a, "setFromValue:", from);
+        Q(a, "setToValue:", to);
+        Q(a, "setDuration:", 0.35);
+        Q(a, "setTimingFunction:", Q(K("CAMediaTimingFunction"), "functionWithName:", "easeOut"));
+        Q(a, "setRemovedOnCompletion:", true);
+        Q(layer, "addAnimation:forKey:", a, key);
+        return true;
+    } catch (e) { return false; }
+}
+// 展开：卡片从「灵动岛大小、岛心位置」长到「自身大小、卡片中心」，四条动画一起走
+// 坐标都是窗口内的坐标（卡片所在的 host 撑满窗口），窗口原点在屏幕上的 (ox, oy)
+function lbxAnimIn(card, w, h, radius, ox, oy) {
+    const isl = lbxIsland();
+    const cx = isl[0] - ox + isl[2] / 2, cy = isl[1] - oy + isl[3] / 2;      // 岛心
+    const ex = LBX_PAD_EDGE + w / 2, ey = LBX_PAD_EDGE + h / 2;              // 卡片中心
+    const s0 = Math.max(0.2, Math.min(1, isl[3] / h));                      // 起点缩放：先与岛同高（高度对上，横向自然摊开）
+    const fromR = Math.min(LBX_RADIUS_MAX, Math.round(isl[3] / 2));
+    try {
+        const l = Q(card, "layer");
+        if (!l) return;
+        Q(l, "setAnchorPoint:", [0.5, 0.5]);
+        Q(l, "setBounds:", [0, 0, w, h]);
+        Q(l, "setPosition:", [ex, ey]);
+        Q(l, "setCornerRadius:", radius);
+        lbxSpring(l, "position", lbxPtVal([cx, cy]), lbxPtVal([ex, ey]), 24, 320);
+        lbxSpring(l, "transform.scale", s0, 1, 24, 320);
+        lbxSpring(l, "cornerRadius", fromR, radius, 30, 420);
+        lbxSpring(l, "opacity", 0.45, 1, 30, 420);
+    } catch (e) { say("横幅: 展开动画失败 " + e); }
+}
+// 收起：缩回灵动岛
+function lbxAnimOut(card, w, h, radius, ox, oy, cb) {
+    const isl = lbxIsland();
+    const cx = isl[0] - ox + isl[2] / 2, cy = isl[1] - oy + isl[3] / 2;
+    const ex = LBX_PAD_EDGE + w / 2, ey = LBX_PAD_EDGE + h / 2;
+    const s1 = Math.max(0.2, Math.min(1, isl[3] / h));
+    try {
+        const l = Q(card, "layer");
+        if (l) {
+            lbxSpring(l, "position", lbxPtVal([ex, ey]), lbxPtVal([cx, cy]), 30, 420);
+            lbxSpring(l, "transform.scale", 1, s1, 30, 420);
+            lbxSpring(l, "cornerRadius", radius, Math.min(LBX_RADIUS_MAX, Math.round(isl[3] / 2)), 30, 420);
+            lbxSpring(l, "opacity", 1, 0, 30, 420);
+        }
+    } catch (e) {}
+    after(0.28, cb || (() => {}));
+}
+function lbxClearHost() {
+    try { if (LBX.card) Q(LBX.card, "removeFromSuperview"); } catch (e) {}
+    LBX.card = null; LBX.glass = null; LBX.veil = []; LBX.rimL = null; LBX.rimD = null;
+    LBX.icon = null; LBX.title = null; LBX.body = null; LBX.more = null;
+}
+// 显示一条
+function lbxShow(data) {
+    if (!cfg.banner) return false;
+    const w = lbxWidth();
+    const h = lbxMeasure(w, data.title, data.body);
+    const radius = Math.min(LBX_RADIUS_MAX, Math.round(h / 2));
+    const host = lbxHost(w, h);
+    if (!host) { say("横幅: 没有窗口，跳过"); return false; }
+    LBX.data = data;
+    const r = lbxRect(w, h);
+    const ox = r[0] - LBX_PAD_EDGE, oy = r[1] - LBX_PAD_EDGE;
+    lbxClearHost();
+    const card = lbxBuild(host, w, h, radius);
+    if (!card) { say("横幅: 建卡片失败"); return false; }
+    lbxPaint(data);
+    try { Q(LBX.win, "setHidden:", false); } catch (e) {}
+    LBX.live = true;
+    LBX.shownAt = now();
+    LBX.size = [w, h];
+    const gen = ++LBX.gen;
+    lbxAnimIn(card, w, h, radius, ox, oy);
+    const hold = data.hold || cfg.hold;
+    // 横幅还在排队/轮播时，系统元素不能先到点（它一收，雪和光晕就跟着停了）
+    if (nat.assert) { try { nat.holdUntil = now() + hold + 2; } catch (e) {} }
+    say(`横幅: 显示「${cut(data.title || "", 12)}」 ${f0(w)}x${f0(h)} 圆角 ${f0(radius)}，${f0(hold)} 秒后收回` +
+        (LBX.queue.length ? `（另有 ${LBX.queue.length} 条排队）` : ""));
+    after(hold, () => { if (gen === LBX.gen && LBX.live) lbxNext("到点"); });
+    return true;
+}
+// 收起当前这条，再看队列下一条（先进先出，绝不同时铺两条）
+function lbxNext(why) {
+    if (!LBX.live) { try { if (LBX.win) Q(LBX.win, "setHidden:", true); } catch (e) {} return; }
+    LBX.live = false;
+    LBX.gen++;
+    say(`横幅: 收起（${why}，已显示 ${f1(now() - LBX.shownAt)} 秒）`);
+    const sz = LBX.size, w = sz[0] || 412, h = sz[1] || 70;
+    const radius = Math.min(LBX_RADIUS_MAX, Math.round(h / 2));
+    const r = lbxRect(w, h);
+    const card = LBX.card;
+    if (!card) { try { if (LBX.win) Q(LBX.win, "setHidden:", true); } catch (e) {} return; }
+    lbxAnimOut(card, w, h, radius, r[0] - LBX_PAD_EDGE, r[1] - LBX_PAD_EDGE, () => {
+        if (LBX.live) return;                                  // 期间又显示了一条
+        lbxClearHost();
+        try { if (LBX.win) Q(LBX.win, "setHidden:", true); } catch (e) {}
+        const nx = LBX.queue.shift();
+        if (nx) after(0.12, () => { if (!LBX.live) lbxShow(nx); });
+    });
+}
+function lbxPush(data) {
+    if (!cfg.banner) return false;
+    if (LBX.live) {
+        LBX.queue.push(data);
+        while (LBX.queue.length > 5) LBX.queue.shift();        // 队列最多 5 条，超了丢最老的
+        say(`横幅: 「${cut(data.title || "", 10)}」排队中（前面还有 ${LBX.queue.length} 条）`);
+        return true;
+    }
+    return lbxShow(data);
+}
+function lbxHideAll(why) {
+    LBX.queue.length = 0;
+    LBX.gen++;
+    LBX.live = false;
+    LBX.data = null;
+    LBX.touch.down = false;
+    lbxClearHost();
+    if (!LBX.view) return;
+    try { if (LBX.win) Q(LBX.win, "setHidden:", true); } catch (e) {}
+    say(`横幅: 全部收起（${why}）`);
+}
+// 点按 / 上滑 / 长按：只 hook touchesBegan / touchesEnded / touchesCancelled（一次触摸各一次），
+// 不碰每帧的 touchesMoved，所以不会拖累主线程。
+function lbxTouches(touches) {
+    try {
+        const l = list(Q(touches, "allObjects"));
+        return l[0] || null;
+    } catch (e) { return null; }
+}
+function lbxDown(touches) {
+    if (!cfg.banner || !LBX.live) return;
+    const t = lbxTouches(touches);
+    if (!t) return;
+    const p = Q(t, "locationInView:", null);
+    if (Array.isArray(p)) {
+        LBX.touch.y0 = p[1]; LBX.touch.x0 = p[0];
+        LBX.touch.t0 = now(); LBX.touch.down = true;
+    }
+}
+function lbxUp(touches, why) {
+    if (!LBX.touch.down) return;
+    LBX.touch.down = false;
+    if (!cfg.banner || !LBX.live) return;
+    const t = lbxTouches(touches);
+    const p = t ? Q(t, "locationInView:", null) : null;
+    const dy = Array.isArray(p) ? (LBX.touch.y0 - p[1]) : 0;
+    const dx = Array.isArray(p) ? Math.abs(p[0] - LBX.touch.x0) : 0;
+    const held = now() - LBX.touch.t0;
+    if (dy > 24 && dy > dx) { lbxDismiss("上滑"); return; }     // 上滑关闭
+    if (Math.abs(dy) < 12 && dx < 16) {
+        if (held >= 0.45 && LBX.data && LBX.data.own) { lbxLong(); return; }   // 按住再松手：系统长按卡片
+        lbxOpen(); return;                                      // 点按：直达 App / 聊天窗口
+    }
+}
+function lbxCancel() { LBX.touch.down = false; }
+// 点按：优先走通知自己的默认动作（能直接进对应的聊天窗口），不行再打开 App
+function lbxOpen() {
+    const d = LBX.data;
+    const own = d && d.own, bid = d && d.bid;
+    say(`横幅: 点击${own ? "（打开通知）" : bid ? `（打开 ${bid}）` : ""}`);
+    lbxDismiss("点击");
+    if (own && natDefaultAction(own)) return;
+    if (bid) natOpenApp(bid);
+}
+// 按住再松手：交给 1.4 那套原生长按（重弹通知 → presentLongLook，卡片里是微信自己的回复框）
+function lbxLong() {
+    const d = LBX.data;
+    say("横幅: 长按（展开系统通知卡片）");
+    LBX.touch.down = false;
+    try { lbxHideAll("长按"); } catch (e) {}
+    try { natLongPressed("横幅"); } catch (e) { say("横幅: 长按失败 " + e); }
+}
+// 用户主动收起：横幅、排队的、雪、光晕、元素一起走
+// 例外：上滑关掉这一条时，排队的下一条还要接着显示（用户关的是这一条，不是后面那几条）
+function lbxDismiss(why) {
+    const next = /^上滑/.test(String(why || "")) && LBX.queue.length > 0;
+    if (next) { try { lbxNext(why); } catch (e) {} return; }
+    try { lbxHideAll(why); } catch (e) {}
+    try { snowStop(why); } catch (e) {}
+    try { orbHide(why); } catch (e) {}
+    if (nat.assert) { try { natEnd(why); } catch (e) {} }
+}
 // ---------------------------------------------------------------- Siri 玻璃球（1.15，独立开关 siriOrb）
 // 需求：通知效果要「Siri AI 玻璃球样式，从灵动岛周围就开始渐变」，跟玻璃背景分开一个开关，
 // 用来试「玻璃球通知」在灵动岛上是不是更合适。
@@ -1784,6 +2371,9 @@ function natHoldEnd(g, n) {
 // 时长未到但系统提前收起了元素：先重新请求展开；还不行就带着剩余时间重新注册一个新元素
 function natKeepAlive(g) {
     if (g !== nat.gen || !nat.assert) return;
+    // 1.19：横幅模式下元素天生就不展开，系统把它从大号收回是正常的，不要再请求展开
+    // （它要是真被展开成大号，那张 412x96 的系统胶囊就会从横幅上沿露出来）
+    if (cfg.banner) { natAlertOff("横幅模式不展开"); return; }
     const left = nat.holdUntil - now();
     if (left <= 0.05) { natEnd("到点"); return; }
     say(`元素在 ${f1(now() - nat.openAt)} 秒被系统降为模式 ${natMode()}，还剩 ${f1(left)} 秒: 重新请求展开`);
@@ -1888,6 +2478,8 @@ function natPickReason(host) {
 // 什么能把元素展开为大号（和 Shazam 一样）：让宿主优先布局 3，原因用不会被系统自动收回的那个
 function natAlertLarge(g, n) {
     if (g !== nat.gen || !nat.assert || nat.alert || nat.alertAssert) return;
+    // 1.19：横幅模式一律不展开系统元素（见 natPresent 里的 startBig）
+    if (cfg.banner) return;
     const host = Q(nat.el, "alertHost");
     if (!host) {
         if (n < 12) after(0.05, () => natAlertLarge(g, n + 1));
@@ -1943,7 +2535,9 @@ function natPresent(icon, trailT, trailC, primT, secT, hold, own, bid, tag) {
     if (!own) nat.src = null;              // the test: no stock icon
     if ((own || test) && nat.assert && natUpdate(iS, iB, trailT, trailC, primT, secT, hold, own, tapBid)) return true;
     if (nat.assert) nativeHide(`下一个 ${tag}`);
-    const startBig = cfg.big, a = natAvRead(nat.src);
+    // 1.19：横幅模式下系统元素**不展开为大号** —— 它只留 idle 尺寸待在横幅起点下面。
+    // 否则系统那张 412x96 的胶囊会从横幅上沿露出来一条（横幅自己画的是同一个位置、同一块玻璃）。
+    const startBig = cfg.big && !cfg.banner, a = natAvRead(nat.src);
     const avS = natAvSized(a.av, natIconPt(cfg.szS), true), avB = natAvSized(a.av, natIconPt(cfg.szB), false);
     const lead = natImage(a.av ? (startBig ? avB : avS) : (startBig ? iB : iS)), mini = natImage(iS);
     const tt = trailT || "•", tc = curNameC(trailC || cfg.nameC || white());
@@ -2001,7 +2595,17 @@ function natNotify(p, name, bid, msg, accent) {
     name = name || "Notification";
     if (msg) msg = msg.replace(/\s*\n+\s*/g, " ");
     nat.src = iconSrc;
-    const ok = natPresent(icon, cut(name, 10), accent, name, msg, cfg.hold, p, bid, "notification");
+    // 1.19 横幅模式：自己画一条液态玻璃横幅（从灵动岛长出来、可手势打断、排队不堆叠）。
+    // 系统元素照旧建（点击/长按/锁屏都靠它），只是不展开、被 stockHide 收起来。
+    const effHold = cfg.banner ? (cfg.bannerHold || cfg.hold) : cfg.hold;
+    if (cfg.banner) {
+        const bIcon = bid ? natIconGet(bid, natFmtFor(bid, LBX_ICON * 3)) : null;
+        lbxPush({
+            title: name, body: msg || "", icon: bIcon || icon,
+            bid: bid || null, own: p || null, hold: effHold,
+        });
+    }
+    const ok = natPresent(icon, cut(name, 10), accent, name, msg, effHold, p, bid, "notification");
     say(`通知 ${bid || "-"}: ${ok ? "已显示" : "未显示"} (${f0((now() - t0) * 1000)} ms)`);
     if (!ok) stockRestore(recFor(p), "no element");   // nothing on the island: the banner back
 }
@@ -2135,11 +2739,14 @@ function runTest() {
     const msg = (testN++ % 2) ? "A slightly longer message, to see whether two lines fit and nothing is cut off." : "Notisland is running 👋";
     const bid = "com.apple.Preferences";
     say("测试");
+    if (cfg.banner) lbxPush({ title: "Notisland", body: msg, icon: natIconGet(bid, LBX_ICON * 3),
+        bid: bid, own: null, hold: cfg.bannerHold || cfg.hold });
     natPresent(natIconGet(bid, 2), "Notisland", white(), "Notisland", msg, cfg.hold, null, bid, "test");
 }
 
 function offAll() {
-    nativeHide("关闭");
+    nativeHide("插件关闭");
+    try { lbxHideAll("插件关闭"); } catch (e) {}
     owner = null;
     for (const r of recs) stockRestore(r, "off");
     recs = [];
@@ -2230,16 +2837,36 @@ function longPressHook(sel) {
         return r;
     });
 }
+// 1.19：横幅的点击 / 上滑。横幅有自己的窗口且自己接触摸，所以 hook 它自己视图的触摸回调；
+// 只取 touchesBegan / touchesEnded 两个（一次触摸各一次），不碰 touchesMoved，免得每帧过主线程。
+let hBannerTouch = 0;
+for (const sel of ["touchesBegan:withEvent:", "touchesEnded:withEvent:"]) {
+    const down = sel.indexOf("Began") >= 0;
+    let ok = false;
+    try {
+        ok = hook("UIView", sel, (self, orig, ...args) => {
+            try {
+                if (cfg.banner && LBX.live && same(self, LBX.view)) {
+                    if (down) lbxDown(args[0]); else lbxUp(args[0]);
+                }
+            } catch (e) {}
+            return orig(...args);
+        });
+    } catch (e) { ok = false; }
+    if (ok) hBannerTouch++;
+}
 let hLongPress = longPressHook("handleElementLongPress:");
 if (!hLongPress) hLongPress = longPressHook("handleLongPress:");
 const hAlertDur = hookAlertDuration();
 loadSettings();
 let lastTest = !!P("test");
 onPrefs(() => {
+    const hadBanner = cfg.banner;
     loadSettings();
+    if (hadBanner && !cfg.banner) { try { lbxHideAll("开关关闭"); } catch (e) {} }
     const t = !!P("test");
     if (t !== lastTest) { lastTest = t; runTest(); }
 });
 onSwitch(on => { if (on) loadSettings(); else offAll(); });
 say(`就绪 ${VERSION}: hook 出现 ${hAppear}, 消失 ${hDisappear}, 已出现 ${hDidAppear}, 已消失 ${hasDidDisappear}, ` +
-    `长按下拉 ${hLongLook}, 点击 ${hTap}, 长按 ${hLongPress}, 提醒时长 hook ${hAlertDur}${hAppear && hDisappear ? "" : " - 看不到横幅，只有测试能用"}; ${device.model}, @${scale}x`);
+    `长按下拉 ${hLongLook}, 点击 ${hTap}, 长按 ${hLongPress}, 横幅触摸 ${hBannerTouch}, 提醒时长 hook ${hAlertDur}${hAppear && hDisappear ? "" : " - 看不到横幅，只有测试能用"}; ${device.model}, @${scale}x`);
