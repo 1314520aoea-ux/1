@@ -23,7 +23,9 @@
 //   -[NCNotificationViewController presentLongLookAnimated:trigger:completion:] 展开，卡片里就是微信自己的操作（含「回复」输入框）。
 //   modal 展开只作兜底。
 // 1.5：过渡更自然——长按后重新弹出的横幅隐藏（不闪一下横幅），灵动岛元素保留到长按卡片真正出现（longLookWillPresent）才收起。
-const VERSION = "1.5";
+// 1.6：正在播放音乐等实时活动把灵动岛撑成大号时，原来会把通知交给系统横幅，但系统随后以 dismissOverlays 收掉（通知丢失）；
+//   改为照样用元素接管；元素 0.8 秒未展开（大号位置被实时活动占着）时在显示时长内再请求几次。
+const VERSION = "1.6";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -242,17 +244,20 @@ function bannerRead(r, vc, land, hookMs) {
     if (sub) msg = msg ? `${sub} · ${msg}` : sub;
     if (bid) r.bid = bid;
     islandRect();
-    // a live activity open large: the banner stays as the system draws it (not our own element, nor the one just gone)
-    const big = islandBig && !nat.assert && natGoneAgo() > 1.5;
-    if (view && !land && !big) {
+    // 灵动岛被实时活动（音乐等）撑成大号时，系统会把通知横幅直接 dismissOverlays 掉（通知就丢了），所以照样用自己的元素接管；
+    // 只有自己的元素刚收起 1.5 秒内、灵动岛还没缩回去时，才保留系统横幅
+    const justGone = islandBig && !nat.assert && natGoneAgo() <= 1.5;
+    const liveBig = islandBig && !nat.assert && !justGone;
+    if (liveBig) say(`横幅 ${bid || "-"}: 灵动岛被实时活动占用（大号），仍用元素接管`);
+    if (view && !land && !justGone) {
         r.look = findIn(view, K("NCNotificationShortLookView")) || findIn(view, K("PLPlatterView"));
         r.icon = findIn(view, K("NCBadgedIconView"));
         stockHide(r);
     }
-    const accent = land || big ? null : (cfg.nameC || accentFor(bid, view));
+    const accent = land || justGone ? null : (cfg.nameC || accentFor(bid, view));
     say(`横幅 ${bid || "-"}: 标题 ${title ? title.length : 0} 字, 正文 ${msg ? msg.length : 0} 字, ` +
         `${land ? "横屏: 保留, " : ""}在 hook 内隐藏耗时 ${f0(hookMs)} ms, 读取耗时 ${f0((now() - t0) * 1000)} ms`);
-    if (big) { say(`横幅 ${bid || "-"}: 有实时活动处于展开状态，保留系统横幅`); stockRestore(r, "实时活动"); return; }
+    if (justGone) { say(`横幅 ${bid || "-"}: 上一个元素刚收起，保留系统横幅`); stockRestore(r, "刚收起"); return; }
     if (land || !view) return;
     recs.push(r);
     stockWatch(r, 0);
@@ -353,7 +358,7 @@ const nat = {
     lastMode: -1, lead: null, iconS: null, iconB: null, keep: null, gen: 0, owner: null, bid: null, openAt: 0, goneAt: 0,
     lastAt: 0, src: null, badge: null, av: null, avS: null, avB: null, avRound: 0,
     holdUntil: 0, last: null, reason: null, reasonsLogged: false,
-    host: null, registering: false, reopens: 0, reopening: false,
+    host: null, registering: false, reopens: 0, reopening: false, retries: 0,
     dest: null, passThrough: 0, wantLongLook: false, sawLongLook: false, passVC: null, longPressing: false,
 };
 const fmtW = [0, 0, 0];
@@ -585,6 +590,7 @@ function natKeepAlive(g) {
     if (left <= 0.05) { natEnd("到点"); return; }
     say(`元素在 ${f1(now() - nat.openAt)} 秒被系统降为模式 ${natMode()}，还剩 ${f1(left)} 秒: 重新请求展开`);
     natAlertOff("重新请求展开");
+    nat.retries = 0;
     natAlertLarge(g, 0);
     after(0.45, () => {
         if (g !== nat.gen || !nat.assert) return;
@@ -698,7 +704,20 @@ function natAlertLarge(g, n) {
     after(0.8, () => {
         if (g !== nat.gen) return;
         const m = natMode();
-        if (m !== 3) { say(`展开: 0.8 秒后模式 ${m}，未展开`); if (m >= 2) natTrailFor(m, true); }
+        if (m === 3) return;
+        say(`展开: 0.8 秒后模式 ${m}，未展开`);
+        if (m >= 2) natTrailFor(m, true);
+        // 实时活动占着大号位置时系统可能先不给展开：显示时长内再请求几次
+        const left = nat.holdUntil - now();
+        if (m >= 1 && left > 1.0 && nat.retries < 3) {
+            nat.retries++;
+            after(0.7, () => {
+                if (g !== nat.gen || !nat.assert || natMode() === 3) return;
+                say(`展开: 第 ${nat.retries} 次重试`);
+                natAlertOff("重试展开");
+                natAlertLarge(g, 0);
+            });
+        }
     });
 }
 
@@ -750,7 +769,7 @@ function natPresent(icon, trailT, trailC, primT, secT, hold, own, bid, tag) {
     if (!asr) return false;
     Object.assign(nat, {
         el, assert: asr, owner: own, bid: tapBid, trail, lead, iconS: iS, iconB: iB, trailText: tt, trailC: tc, lastMode: -1,
-        badge: null, av: a.av, avS, avB, avRound: a.round, openAt: t, lastAt: t,
+        badge: null, av: a.av, avS, avB, avRound: a.round, openAt: t, lastAt: t, retries: 0,
         alert: null, alertBlk: null, alertAssert: null, holdUntil: t + hold,
         keep: { cp, ident, lead, trail, mini, prim, sec },
     });

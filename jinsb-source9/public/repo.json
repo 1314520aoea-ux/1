@@ -16,12 +16,12 @@
   {
    "id": "com.yangjiii.island",
    "name": "灵动岛通知",
-   "version": "1.5",
+   "version": "1.6",
    "author": "YangJiiii（汉化修复：自殺劝阻接线员 https://t.me/Cc_12578）",
    "description": "通知显示在灵动岛：图标、名称、标题和正文，点击打开通知",
    "section": "System",
-   "file": "packages/com.yangjiii.island-1.5.json",
-   "sha256": "22e387adc9a7517e9bcc3b631e031f54980189223e8bb37b37a4104c30d4cdbc",
+   "file": "packages/com.yangjiii.island-1.6.json",
+   "sha256": "05a4ecda6a35ac7d6d9cdd6de6c3b3d903e7962c4c98876d4c2d8ebbb52a4eba",
    "icon": "icons/com.yangjiii.island.png"
   },
   {
