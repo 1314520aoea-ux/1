@@ -1,4 +1,4 @@
-// 120Hz 高刷 v1.2 —— jinsb 脚本插件（SpringBoard）
+// 120Hz 高刷 v1.3 —— jinsb 脚本插件（SpringBoard）
 //
 // 移植自 kolbicz/Cyanide 的 force120（CA_FORCE_120HZ），并加上实时帧率显示。
 //
@@ -20,9 +20,19 @@
 // 1.2：提交时的动画（CAAnimationImmutable）是只读的，在 -_setCARenderAnimation:layer: 里改它会报
 //   "CAAnimationImmutable: attempting to modify read-only animation"；改为在 -[CALayer addAnimation:forKey:]
 //   时（还是可变动画）就把范围设成 120，_setCARenderAnimation:layer: 只做诊断记录、不再修改。
+// 1.3（真机日志 iOS 27.0.1：SpringBoard 自己请求的已经是 [120,120,120]，但实际帧率只有 60/80）：
+//   * iOS 27 把没有 CA_FORCE_120HZ 的进程限在 80Hz 以下，改 preferredFrameRateRange 没用（系统本来就请求 120）；
+//     App 内的 CA_FORCE_120HZ 环境变量注入是生效的（日志「已为即将启动的 App 注入 CA_FORCE_120HZ=1」），
+//     SpringBoard 自己要开这个开关得调 C 函数 CASetDebugOption，jinsb 脚本调不了，所以主屏幕仍是 80。
+//   * 去掉 CAAnimation 的 setter hook（它在只读副本上会刷 CAAnimationImmutable 错误），只在 CALayer addAnimation:forKey:
+//     里对可变动画设 120，只读副本直接跳过、不刷日志。
+//   * CADisplay 的 refreshRate / hardwareRefreshRate / heartbeatRate 是周期（秒），按 Hz 换算后写进诊断；
+//     minimumFrameDuration 的单位是心跳（1/240 秒）的份数，2 = 120Hz，大于 2 才试 overrideMinimumFrameDuration: 2。
+//   * 新增实验开关「强制面板 120Hz」：通过 CAWindowServerDisplay 的 minimum/ideal refreshRate 把面板下限设成 120
+//     （整机 120Hz，耗电），关掉恢复原值。
 // 日志关键字 "[120Hz]"。
 
-const VERSION = "1.2";
+const VERSION = "1.3";
 const TAG = "[120Hz]";
 const RATE = 120;
 const RANGE_120 = [120, 120, 120];
@@ -45,45 +55,111 @@ var said = {};
 function once(key, msg) { if (said[key]) return; said[key] = true; say(msg); }
 function fmt(v) { try { return JSON.stringify(v); } catch (e) { return String(v); } }
 
-// CADisplay（QuartzCore）：当前面板的刷新率心跳、标称刷新率、硬件刷新率、最小帧时长（纳秒）
+// CADisplay（QuartzCore）：refreshRate / hardwareRefreshRate / heartbeatRate 是周期（秒），换算成 Hz；
+// minimumFrameDuration 是心跳（1/240 秒）的份数：2 = 1/120 秒 = 120Hz
+function hzOf(v) {
+    var n = Number(v);
+    if (!isFinite(n) || n <= 0) return null;
+    if (n < 1) return Math.round(1 / n);
+    return Math.round(n);
+}
 function displayInfo() {
     var out = {};
     try {
         var CADisplay = C("CADisplay");
         var d = CADisplay ? CADisplay.mainDisplay() : null;
         if (!d) { out.err = "no CADisplay"; return out; }
-        try { out.heartbeatRate = d.heartbeatRate(); } catch (e) { out.heartbeatRate = "err"; }
-        try { out.refreshRate = d.refreshRate(); } catch (e) { out.refreshRate = "err"; }
-        try { out.hardwareRefreshRate = d.hardwareRefreshRate(); } catch (e) { out.hardwareRefreshRate = "err"; }
-        try { out.minimumFrameDuration = d.minimumFrameDuration(); } catch (e) { out.minimumFrameDuration = "err"; }
+        try { out.heartbeat = d.heartbeatRate(); out.heartbeatHz = hzOf(out.heartbeat); } catch (e) { out.heartbeat = "err"; }
+        try { out.refresh = d.refreshRate(); out.refreshHz = hzOf(out.refresh); } catch (e) { out.refresh = "err"; }
+        try { out.hardware = d.hardwareRefreshRate(); out.hardwareHz = hzOf(out.hardware); } catch (e) { out.hardware = "err"; }
+        try { out.minFrameDuration = d.minimumFrameDuration(); } catch (e) { out.minFrameDuration = "err"; }
     } catch (e) { out.err = String(e); }
     return out;
 }
 
-// 若最小帧时长比 120Hz（8.33 ms）长，试着覆盖成 8333333 ns（私有方法，失败就算了，只写日志）
+// 最小帧时长（心跳份数）大于 2 时，试着覆盖成 2（=120Hz）；已是 2 就什么都不做
 function tryUnlockFrameDuration() {
     try {
         var CADisplay = C("CADisplay");
         var d = CADisplay ? CADisplay.mainDisplay() : null;
         if (!d) return;
         var cur = Number(d.minimumFrameDuration());
-        if (!(cur > 8500000) || cur > 40000000) { say("诊断: 最小帧时长 " + cur + " ns，无需覆盖"); return; }
-        d.overrideMinimumFrameDuration_(8333333);
+        if (!(cur > 2) || cur > 16) { say("诊断: 最小帧时长 " + cur + " 份心跳（已是 120Hz 上限），无需覆盖"); return; }
+        d.overrideMinimumFrameDuration_(2);
         var after = Number(d.minimumFrameDuration());
-        say("诊断: overrideMinimumFrameDuration: 8333333（原 " + cur + " ns，现在 " + after + " ns）");
+        say("诊断: overrideMinimumFrameDuration: 2（原 " + cur + " 份心跳，现在 " + after + " 份）");
     } catch (e) { say("诊断: overrideMinimumFrameDuration 不可用 " + e); }
 }
 
+// CAWindowServerDisplay（渲染服务器里的显示器对象）：面板刷新率范围
+function panelDisplay() {
+    try {
+        var WS = C("CAWindowServer");
+        if (!WS) return null;
+        var srv = null;
+        try { srv = WS.server(); } catch (e) { srv = null; }
+        if (!srv) { try { srv = WS.serverIfRunning(); } catch (e2) { srv = null; } }
+        if (!srv) return null;
+        var arr = srv.displays();
+        if (!arr || !arr.length) return null;
+        return arr[0];
+    } catch (e) { return null; }
+}
+function panelInfo() {
+    var out = {};
+    try {
+        var d = panelDisplay();
+        if (!d) { out.err = "no CAWindowServer display"; return out; }
+        try { out.name = String(d.name()); } catch (e) {}
+        try { out.id = d.displayId(); } catch (e) {}
+        try { out.min = d.minimumRefreshRate(); } catch (e) { out.min = "err"; }
+        try { out.max = d.maximumRefreshRate(); } catch (e) { out.max = "err"; }
+        try { out.ideal = d.idealRefreshRate(); } catch (e) { out.ideal = "err"; }
+        try { out.prefMode = d.usesPreferredModeRefreshRate(); } catch (e) { out.prefMode = "err"; }
+    } catch (e) { out.err = String(e); }
+    return out;
+}
+var panelState = { orig: null, applied: false };
+function applyPanel(on) {
+    try {
+        var d = panelDisplay();
+        if (!d) { once("panel.none", "强制面板 120Hz: 没有 CAWindowServer 显示器，跳过"); return false; }
+        if (!panelState.orig) {
+            panelState.orig = { min: Number(d.minimumRefreshRate()), max: Number(d.maximumRefreshRate()), ideal: Number(d.idealRefreshRate()), prefMode: !!d.usesPreferredModeRefreshRate() };
+            say("诊断: CAWindowServer 显示器 " + fmt(panelInfo()));
+        }
+        var o = panelState.orig;
+        if (on) {
+            if (!(o.max >= 120 || o.max <= 0)) { say("强制面板 120Hz: 面板最大刷新率 " + o.max + "，不支持 120，跳过"); return false; }
+            if (o.max > 0 && o.max < 120) { try { d.setMaximumRefreshRate_(120); } catch (e1) {} }
+            try { d.setMinimumRefreshRate_(120); } catch (e2) {}
+            try { d.setIdealRefreshRate_(120); } catch (e3) {}
+            try { d.setUsesPreferredModeRefreshRate_(true); } catch (e4) {}
+            panelState.applied = true;
+            say("强制面板 120Hz: 已设置（原 " + fmt(o) + "，现在 " + fmt(panelInfo()) + "）");
+            return true;
+        }
+        try { d.setMinimumRefreshRate_(o.min); } catch (e5) {}
+        try { d.setMaximumRefreshRate_(o.max); } catch (e6) {}
+        try { d.setIdealRefreshRate_(o.ideal); } catch (e7) {}
+        try { d.setUsesPreferredModeRefreshRate_(o.prefMode); } catch (e8) {}
+        panelState.applied = false;
+        say("强制面板 120Hz: 已恢复（" + fmt(panelInfo()) + "）");
+        return true;
+    } catch (e) { say("强制面板 120Hz: 失败 " + e); return false; }
+}
+
 // ---------------------------------------------------------------- 设置
-var cfg = { apps: true, home: false, fps: true };
+var cfg = { apps: true, home: false, fps: true, panel: false };
 function loadCfg() {
     cfg.apps = !!P("apps", true);
     cfg.home = !!P("home", false);
     cfg.fps = !!P("fps", true);
+    cfg.panel = !!P("panel", false);
 }
 function cfgText() {
     return "App 内 120Hz " + (cfg.apps ? "开" : "关") + " · 主屏幕 120Hz " + (cfg.home ? "开" : "关") +
-        " · 帧率显示 " + (cfg.fps ? "开" : "关");
+        " · 帧率显示 " + (cfg.fps ? "开" : "关") + " · 强制面板 " + (cfg.panel ? "开" : "关");
 }
 
 // ---------------------------------------------------------------- App 内 120Hz（进程环境 CA_FORCE_120HZ）
@@ -156,20 +232,6 @@ function hookHome() {
     } catch (e) { say("hook +CADisplayLink displayLinkWithTarget:selector: " + e); }
 
     if (C("CAAnimation")) {
-        try {
-            if (hook("CAAnimation", "setPreferredFrameRateRange:", function (self, orig, range) {
-                if (!cfg.home) return orig(range);
-                once("anim.range", "主屏幕 120Hz: CAAnimation setPreferredFrameRateRange: 改为 120（原 " + fmt(range) + "）");
-                return orig(RANGE_120);
-            })) n++;
-        } catch (e) { say("hook CAAnimation setPreferredFrameRateRange: " + e); }
-        try {
-            if (hook("CAAnimation", "setPreferredFramesPerSecond:", function (self, orig, fps) {
-                if (!cfg.home) return orig(fps);
-                once("anim.fps", "主屏幕 120Hz: CAAnimation setPreferredFramesPerSecond: 改为 120（原 " + fps + "）");
-                return orig(RATE);
-            })) n++;
-        } catch (e) { say("hook CAAnimation setPreferredFramesPerSecond: " + e); }
         // 提交时的动画是只读的 CAAnimationImmutable，不能在这里改属性（会抛 CAAnimationImmutable 错误）；
         // 只记录前几次提交时的类名与范围，用来确认动画是不是带着 120 进来
         var renderSaid = 0;
@@ -190,9 +252,10 @@ function hookHome() {
         say("主屏幕 120Hz: 没有 CAAnimation");
     }
 
-    // 动画加进图层时还是可变对象：在这里把范围设成 120，之后 CA 复制出来的只读副本也会带着 120
+    // 动画加进图层时（多数还是可变对象）把范围设成 120；已经提交过的动画是只读副本（CAAnimationImmutable），
+    // 设不了就跳过（不再 hook CAAnimation 的 setter，免得在只读副本上刷错误日志）
     if (C("CALayer")) {
-        var addSaid = 0;
+        var addSaid = 0, immSaid = 0;
         try {
             if (hook("CALayer", "addAnimation:forKey:", function (self, orig, anim, key) {
                 if (cfg.home && anim) {
@@ -204,7 +267,9 @@ function hookHome() {
                             addSaid++;
                             say("主屏幕 120Hz: CALayer addAnimation:forKey: " + String(anim.call("class")) + " 原 range=" + fmt(r0) + " -> 120");
                         }
-                    } catch (e2) { once("layer.add.err", "主屏幕 120Hz: CALayer addAnimation:forKey: 设 120 失败 " + e2); }
+                    } catch (e2) {
+                        if (immSaid < 2) { immSaid++; say("主屏幕 120Hz: 动画已是只读副本（CAAnimationImmutable），跳过设 120"); }
+                    }
                 }
                 return orig(anim, key);
             })) n++;
@@ -301,6 +366,7 @@ function startHUD() {
             say("诊断: 低电量=" + pi.isLowPowerModeEnabled() + " 热状态=" + pi.thermalState());
         } catch (e) {}
         say("诊断: CADisplay " + fmt(displayInfo()));
+        try { say("诊断: 面板 " + fmt(panelInfo())); } catch (e) {}
         tryUnlockFrameDuration();
         return true;
     } catch (e) {
@@ -353,6 +419,7 @@ function showHUD() {
 loadCfg();
 var okApps = cfg.apps ? hookApps() : false;
 var nHome = cfg.home ? hookHome() : 0;
+if (cfg.panel) applyPanel(true);
 say("就绪 " + VERSION + ": App 内 120Hz hook " + (cfg.apps ? (okApps ? "已装" : "失败") : "关") + " · 主屏幕 120Hz hook " + nHome +
     " · " + cfgText() + " · " + (device && device.model ? device.model : "?") + " iOS " + (device && device.system ? device.system : "?"));
 
@@ -367,11 +434,12 @@ if (cfg.fps) {
 }
 
 onPrefs(function () {
-    var prevFps = cfg.fps;
+    var prevFps = cfg.fps, prevPanel = cfg.panel;
     loadCfg();
     say("设置: " + cfgText());
     if (cfg.apps && !appsState.installed) hookApps();
     if (cfg.home && !homeState.installed) hookHome();
+    if (cfg.panel !== prevPanel) applyPanel(cfg.panel);
     if (cfg.fps && !prevFps) showHUD();
     else if (!cfg.fps && prevFps) stopHUD();
 });
