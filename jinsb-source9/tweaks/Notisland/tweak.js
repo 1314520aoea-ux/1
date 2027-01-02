@@ -27,7 +27,10 @@
 //   改为照样用元素接管；元素 0.8 秒未展开（大号位置被实时活动占着）时在显示时长内再请求几次。
 // 1.7：「自己的元素刚收起」的保留横幅窗口从 1.5 秒缩到 0.4 秒（元素收起动画的时间）：音乐在放时元素结束后
 //   灵动岛马上又被实时活动撑成大号，1.5 秒窗口内来的下一条通知会被误判成「刚收起」而丢掉。
-const VERSION = "1.7";
+// 1.8：新增开关「文字随背景明暗自适应」（adaptText，默认开）：元素背景本来就是系统的 Liquid Glass，
+//   这里按灵动岛背后的画面亮度实时切换文字颜色（背景亮 -> 深色字，背景暗 -> 浅色字），不改文字内容、不动左侧图标；
+//   自己在设置里指定了颜色（标题/正文/名称颜色）的项保持用户设置。亮度用 UIScreen 快照 + CIAreaAverage 算。
+const VERSION = "1.8";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -77,7 +80,7 @@ function app() { return Q(K("UIApplication"), "sharedApplication"); }
 
 // ---------------------------------------------------------------- settings
 const DEF = { nativeBig: true, hold: 4, natTitle: 14, natBody: 13, natIcon: 20, natIconBig: 30,
-              natTitleColor: "", natBodyColor: "", natNameColor: "", nowText: "now", test: false };
+              natTitleColor: "", natBodyColor: "", natNameColor: "", nowText: "now", test: false, adaptText: true };
 const cfg = {};
 function P(k) { const v = pref(k); return v === undefined || v === null ? DEF[k] : v; }
 function num(k, lo, hi) { const v = Number(P(k)); return Math.max(lo, Math.min(hi, isFinite(v) ? v : DEF[k])); }
@@ -97,11 +100,15 @@ function loadSettings() {
     cfg.bodySz = num("natBody", 11, 18);
     cfg.szS = num("natIcon", 16, 32);
     cfg.szB = num("natIconBig", 24, 56);
+    cfg.titleFixed = !!hexColor(P("natTitleColor"));
+    cfg.bodyFixed = !!hexColor(P("natBodyColor"));
+    cfg.nameFixed = !!hexColor(P("natNameColor"));
     cfg.titleC = hexColor(P("natTitleColor")) || white();
     cfg.bodyC = hexColor(P("natBodyColor")) || Q(white(), "colorWithAlphaComponent:", 0.7);
     cfg.nameC = hexColor(P("natNameColor"));
+    cfg.adapt = P("adaptText") !== false;
     cfg.nowText = String(P("nowText") || "").trim() || DEF.nowText;
-    say(`设置:${cfg.big ? " 展开为大号," : ""} 显示 ${cfg.hold} 秒, 标题 ${cfg.titleSz}, 正文 ${cfg.bodySz}, ` +
+    say(`设置:${cfg.big ? " 展开为大号," : ""} 文字自适应 ${cfg.adapt ? "开" : "关"}, 显示 ${cfg.hold} 秒, 标题 ${cfg.titleSz}, 正文 ${cfg.bodySz}, ` +
         `图标 ${cfg.szS} / ${cfg.szB}, 名称颜色 ${cfg.nameC ? "固定" : "取图标主色"}`);
 }
 const scale = device.scale || 3;
@@ -129,10 +136,12 @@ function findIsland() {
     say(`没有找到灵动岛视图 (${f0((now() - t0) * 1000)} ms)`);
     return false;
 }
+let islandR = [0, 0, 0, 0];
 function islandRect() {
     let r = null;
     if (findIsland()) r = Q(islandView, "convertRect:toView:", Q(islandView, "bounds"), null);
     if (!Array.isArray(r)) r = [0, 0, 0, 0];
+    islandR = r;
     let kind;
     if (r[2] < 60 || r[3] < 28) { kind = "empty"; islandBig = false; }
     else if (r[3] > 44) { kind = "expanded"; islandBig = true; }
@@ -388,7 +397,7 @@ function natSwapText(p, t, c) {
 // the trailing side: the name (its colour) when small, the time text in grey when large
 function natTrailFor(m, tell) {
     if (!nat.trail || !nat.trailText) return;
-    const how = natSwapText(nat.trail, m === 3 ? cfg.nowText : nat.trailText, m === 3 ? grey() : (nat.trailC || white()));
+    const how = natSwapText(nat.trail, m === 3 ? cfg.nowText : nat.trailText, m === 3 ? curNowC() : curNameC(nat.trailC));
     if (tell) say(`右侧${m === 3 ? "时间" : "名称"} (模式 ${m}, ${how})`);
 }
 
@@ -414,6 +423,90 @@ function natEnd(why) {
     const own = nat.owner;
     nativeHide(why);
     if (own && isOwner(own)) dismissOwnerBanner();
+}
+
+// ---------------------------------------------------------------- 自适应文字颜色（随背景明暗）
+// 元素背景是系统的 Liquid Glass；按灵动岛后面的画面亮度实时切换文字颜色：背景亮 -> 深色字，背景暗 -> 浅色字。
+// 用户在设置里指定了颜色的项保持用户设置；不改文字内容、不动左侧图标。
+const adaptState = { dark: null, applied: null, L: null, tried: 0, lastAt: 0, waits: 0 };
+function black(a) { const c = Q(K("UIColor"), "blackColor"); return !c ? null : (a >= 1 ? c : Q(c, "colorWithAlphaComponent:", a)); }
+function isDarkBg() { return cfg.adapt && adaptState.dark === true; }
+function curTitleC() { return (!cfg.titleFixed && isDarkBg()) ? (black(0.92) || cfg.titleC) : cfg.titleC; }
+function curBodyC() { return (!cfg.bodyFixed && isDarkBg()) ? (black(0.62) || cfg.bodyC) : cfg.bodyC; }
+function curNameC(accent) { if (cfg.nameFixed) return cfg.nameC; return isDarkBg() ? (black(0.85) || white()) : (accent || white()); }
+function curNowC() { return isDarkBg() ? (black(0.45) || grey()) : grey(); }
+
+// 灵动岛那一块的屏幕快照（UIScreen 私有方法；取不到就退回 UIScreen.snapshot）
+function screenSnapshotImage(rect) {
+    try {
+        const s = Q(K("UIScreen"), "mainScreen");
+        if (!s) return null;
+        let img = null;
+        try { if (has(s, "_snapshotExcludingWindows:withRect:")) img = Q(s, "_snapshotExcludingWindows:withRect:", [], rect); } catch (e) {}
+        if (img && has(img, "CGImage")) return img;
+        try { if (has(s, "snapshot")) img = Q(s, "snapshot"); } catch (e2) {}
+        if (img && has(img, "CGImage")) return img;
+    } catch (e) {}
+    return null;
+}
+// 快照的平均亮度 0..1：CIImage -> CIAreaAverage -> CIContext 渲染到 4 字节 -> NSMutableData.description 的 "<rrggbbaa>"
+function averageLuminance(img) {
+    try {
+        const cg = Q(img, "CGImage");
+        if (!cg) return null;
+        const CI = K("CIImage"), F = K("CIFilter"), CTX = K("CIContext"), V = K("CIVector"), Data = K("NSMutableData");
+        if (!CI || !F || !CTX || !V || !Data) return null;
+        const ci = Q(CI, "imageWithCGImage:", cg);
+        if (!ci) return null;
+        let ext = Q(ci, "extent");
+        if (!Array.isArray(ext) || !(ext[2] >= 1) || !(ext[3] >= 1)) ext = [0, 0, 1, 1];
+        const f = Q(F, "filterWithName:", "CIAreaAverage");
+        if (!f) return null;
+        Q(f, "setValue:forKey:", ci, "inputImage");
+        Q(f, "setValue:forKey:", Q(V, "vectorWithX:Y:Z:W:", ext[0], ext[1], ext[2], ext[3]), "inputExtent");
+        const out = Q(f, "outputImage"), ctx = Q(CTX, "context"), buf = Q(Data, "dataWithLength:", 4);
+        if (!out || !ctx || !buf) return null;
+        Q(ctx, "render:toBitmap:rowBytes:bounds:format:colorSpace:", out, Q(buf, "mutableBytes"), 4, [0, 0, 1, 1], 24, null);
+        const d = str(Q(buf, "description")) || "";
+        const m = d.match(/<([0-9a-fA-F]{8})>/);
+        if (!m) return null;
+        const r = parseInt(m[1].slice(0, 2), 16) / 255, g = parseInt(m[1].slice(2, 4), 16) / 255, b = parseInt(m[1].slice(4, 6), 16) / 255;
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    } catch (e) { return null; }
+}
+function adaptColors(force) {
+    if (!cfg.adapt || !nat.assert) return;
+    const t = now();
+    if (!force && t - adaptState.lastAt < 1.2) return;
+    adaptState.lastAt = t;
+    islandRect();
+    const img = screenSnapshotImage(islandR);
+    if (!img) { if (adaptState.tried++ < 2) say("自适应: 取不到屏幕快照，保持默认颜色"); return; }
+    const L = averageLuminance(img);
+    if (L === null || L === undefined) { if (adaptState.tried++ < 2) say("自适应: 算不出背景亮度，保持默认颜色"); return; }
+    adaptState.L = L;
+    const dark = L > 0.56;
+    if (dark !== adaptState.dark) {
+        adaptState.dark = dark;
+        say(`自适应: 背景亮度 ${f2(L)} -> ${dark ? "深色文字" : "浅色文字"}`);
+    }
+    const m = natMode();
+    if (m < 1) {
+        // 元素还没显示出来（模式 0）：稍后再试，最多等 6 次
+        if (force && adaptState.waits++ < 6) after(0.3, () => { if (nat.assert) adaptColors(true); });
+        return;
+    }
+    if (adaptState.applied === dark) return;
+    adaptState.applied = dark;
+    adaptState.waits = 0;
+    const k = nat.keep, last = nat.last || {};
+    if (m === 3) {
+        if (k && k.prim) natSwapText(k.prim, last.primT || "", curTitleC());
+        if (k && k.sec) natSwapText(k.sec, last.secT || " ", curBodyC());
+        natSwapText(nat.trail, cfg.nowText, curNowC());
+    } else {
+        natSwapText(nat.trail, nat.trailText, curNameC(nat.trailC));
+    }
 }
 
 // ---------------------------------------------------------------- the picture
@@ -541,6 +634,7 @@ function nativeWatch(g, n) {               // every 0.4 s while it is shown
     if (nat.av && changed && nat.lead && nat.avS && nat.avB && (m === 3 || was === 3 || was === -1))
         Q(nat.lead, "setImage:", m === 3 ? nat.avB : nat.avS);
     if (m >= 1) natLeadLayout(m, changed);
+    if (cfg.adapt && n % 3 === 0) adaptColors(false);
     nat.lastMode = m;
     if (n < 160) after(0.4, () => nativeWatch(g, n + 1));
 }
@@ -620,8 +714,8 @@ function natUpdate(iS, iB, trailT, trailC, primT, secT, hold, own, bid) {
     if (!nat.assert || !k || !primT || !k.prim || !k.sec) return false;
     const m = natMode(), age = now() - nat.openAt;
     if (m < 2 || (m === 3 && age > 1.2)) { say(`为 ${bid || "-"} 新建元素 (模式 ${m}, 上一个已展开 ${f1(age)} 秒)`); return false; }
-    const how = natSwapText(k.prim, primT, cfg.titleC);
-    natSwapText(k.sec, secT || " ", cfg.bodyC);
+    const how = natSwapText(k.prim, primT, curTitleC());
+    natSwapText(k.sec, secT || " ", curBodyC());
     nat.trailText = trailT || "•";
     nat.trailC = cfg.nameC || trailC || white();
     natTrailFor(m, false);
@@ -742,11 +836,11 @@ function natPresent(icon, trailT, trailC, primT, secT, hold, own, bid, tag) {
     const startBig = cfg.big, a = natAvRead(nat.src);
     const avS = natAvSized(a.av, natIconPt(cfg.szS), true), avB = natAvSized(a.av, natIconPt(cfg.szB), false);
     const lead = natImage(a.av ? (startBig ? avB : avS) : (startBig ? iB : iS)), mini = natImage(iS);
-    const tt = trailT || "•", tc = cfg.nameC || trailC || white();
+    const tt = trailT || "•", tc = curNameC(trailC || cfg.nameC || white());
     // opening large: the time text at once (the name, in its colour, would show while it grows)
-    const trail = natText(startBig ? cfg.nowText : tt, font(cfg.bodySz, true), startBig ? grey() : tc, 1);
-    const prim = primT ? natText(primT, font(cfg.titleSz, true), cfg.titleC, 1) : null;
-    const sec = primT ? natText(secT || " ", font(cfg.bodySz, false), cfg.bodyC, 2) : null;
+    const trail = natText(startBig ? cfg.nowText : tt, font(cfg.bodySz, true), startBig ? curNowC() : tc, 1);
+    const prim = primT ? natText(primT, font(cfg.titleSz, true), curTitleC(), 1) : null;
+    const sec = primT ? natText(secT || " ", font(cfg.bodySz, false), curBodyC(), 2) : null;
     const cp = M(alloc("SBUISystemApertureContentProvider"), "init");
     if (!cp || !lead || !trail) { say("创建内容提供者失败，中止"); return false; }
     natSet(cp, "setLeadingContentViewProvider:", lead);
@@ -775,9 +869,12 @@ function natPresent(icon, trailT, trailC, primT, secT, hold, own, bid, tag) {
         alert: null, alertBlk: null, alertAssert: null, holdUntil: t + hold,
         keep: { cp, ident, lead, trail, mini, prim, sec },
     });
+    adaptState.applied = adaptState.dark === true;      // 新元素的初始颜色就是按 adaptState.dark 选的
+    adaptState.waits = 0;
     const g = ++nat.gen;
     nativeWatch(g, 0);
     natAvApply(g, 0);
+    if (cfg.adapt) after(0.25, () => { if (g === nat.gen && nat.assert) adaptColors(true); });
     if (startBig) natAlertLarge(g, 0);
     after(hold, () => natHoldEnd(g, 0));
     return true;
