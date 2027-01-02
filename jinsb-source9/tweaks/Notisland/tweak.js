@@ -33,7 +33,10 @@
 // 1.9：iOS 27 上 UIScreen 的快照方法取不到（真机日志「自适应: 取不到屏幕快照」），改为多路取背景明暗：
 //   先试快照（若系统还有），不行就读状态栏文字颜色（状态栏时间是白字说明背景暗，黑字说明背景亮；灵动岛就在状态栏
 //   区域，正好代表它背后的明暗），仍取不到就保持默认颜色。
-const VERSION = "1.9";
+// 1.10：新增独立开关「Liquid Glass 背景」（glassBg，默认开）：灵动岛元素的黑色底板是 SpringBoard 的某个背景视图，
+//   这里在灵动岛容器里找类名带 Background/Backdrop/Platter 的视图，把它的底色清掉，并在最底层插入一个
+//   UIVisualEffectView(UIGlassEffect)（iOS 26+ 的 Liquid Glass）。找不到时把灵动岛的视图层级写进日志（玻璃诊断:）。
+const VERSION = "1.10";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -83,7 +86,7 @@ function app() { return Q(K("UIApplication"), "sharedApplication"); }
 
 // ---------------------------------------------------------------- settings
 const DEF = { nativeBig: true, hold: 4, natTitle: 14, natBody: 13, natIcon: 20, natIconBig: 30,
-              natTitleColor: "", natBodyColor: "", natNameColor: "", nowText: "now", test: false, adaptText: true };
+              natTitleColor: "", natBodyColor: "", natNameColor: "", nowText: "now", test: false, adaptText: true, glassBg: true };
 const cfg = {};
 function P(k) { const v = pref(k); return v === undefined || v === null ? DEF[k] : v; }
 function num(k, lo, hi) { const v = Number(P(k)); return Math.max(lo, Math.min(hi, isFinite(v) ? v : DEF[k])); }
@@ -110,6 +113,7 @@ function loadSettings() {
     cfg.bodyC = hexColor(P("natBodyColor")) || Q(white(), "colorWithAlphaComponent:", 0.7);
     cfg.nameC = hexColor(P("natNameColor"));
     cfg.adapt = P("adaptText") !== false;
+    cfg.glass = P("glassBg") !== false;
     cfg.nowText = String(P("nowText") || "").trim() || DEF.nowText;
     say(`设置:${cfg.big ? " 展开为大号," : ""} 文字自适应 ${cfg.adapt ? "开" : "关"}, 显示 ${cfg.hold} 秒, 标题 ${cfg.titleSz}, 正文 ${cfg.bodySz}, ` +
         `图标 ${cfg.szS} / ${cfg.szB}, 名称颜色 ${cfg.nameC ? "固定" : "取图标主色"}`);
@@ -412,6 +416,7 @@ function natAlertOff(why) {
 }
 function nativeHide(why) {
     const a = nat.assert, el = nat.el;
+    glassState.applied = null;
     natAlertOff(why);
     nat.assert = nat.owner = nat.bid = nat.host = null;
     nat.gen++;
@@ -557,6 +562,72 @@ function adaptColors(force) {
     }
 }
 
+// ---------------------------------------------------------------- Liquid Glass 背景
+// 灵动岛元素的黑色底板是 SpringBoard 的背景视图：找到它，清掉底色，最底层插入 UIVisualEffectView(UIGlassEffect)
+const glassState = { applied: null, dumped: false, tried: 0 };
+function viewTree(v, d, out) {
+    if (!v || d > 5) return;
+    try {
+        const b = Q(v, "bounds") || [0, 0, 0, 0];
+        out.push("  ".repeat(d) + cname(v) + " " + f0(b[2]) + "x" + f0(b[3]));
+        for (const s of list(Q(v, "subviews"))) viewTree(s, d + 1, out);
+    } catch (e) {}
+}
+function findBackgroundViews(root) {
+    const out = [];
+    (function walk(v, d) {
+        if (!v || d > 5) return;
+        try {
+            const cn = cname(v) || "";
+            if (/Background|Backdrop|Platter/i.test(cn)) out.push(v);
+            for (const s of list(Q(v, "subviews"))) walk(s, d + 1);
+        } catch (e) {}
+    })(root, 0);
+    return out;
+}
+function makeGlassView(frame) {
+    try {
+        const G = K("UIGlassEffect"), VE = K("UIVisualEffectView");
+        if (!G || !VE) return null;
+        let eff = T(G, "effectWithStyle:", 0);
+        if (eff === FAIL || !eff) eff = T(M(M(G, "alloc"), "init"), "self");
+        if (eff === FAIL || !eff) eff = M(M(G, "alloc"), "init");
+        if (!eff) return null;
+        const v = M(M(VE, "alloc"), "initWithEffect:", eff);
+        if (!v) return null;
+        Q(v, "setFrame:", frame);
+        Q(v, "setAutoresizingMask:", 1 | 2 | 8 | 16);
+        Q(v, "setUserInteractionEnabled:", false);
+        return v;
+    } catch (e) { return null; }
+}
+function applyGlass(g) {
+    if (!cfg.glass || g !== nat.gen || !nat.assert) return;
+    if (!findIsland()) return;
+    if (!glassState.dumped) {
+        glassState.dumped = true;
+        try { const out = []; viewTree(islandView, 0, out); say("玻璃诊断: 灵动岛视图层级 " + out.join(" | ")); } catch (e) {}
+    }
+    if (glassState.applied) { try { if (Q(glassState.applied, "superview")) return; } catch (e) {} glassState.applied = null; }
+    const bgs = findBackgroundViews(islandView);
+    if (!bgs.length) { if (glassState.tried++ < 2) say("玻璃: 没找到背景视图（看 玻璃诊断 的层级）"); return; }
+    let done = 0;
+    for (const bg of bgs) {
+        try {
+            const b = Q(bg, "bounds") || [0, 0, 0, 0];
+            if (b[2] < 40 || b[3] < 20) continue;
+            Q(bg, "setBackgroundColor:", null);
+            const gv = makeGlassView([0, 0, b[2], b[3]]);
+            if (!gv) { say("玻璃: 没有 UIGlassEffect / UIVisualEffectView"); return; }
+            Q(bg, "insertSubview:atIndex:", gv, 0);
+            glassState.applied = gv;
+            done++;
+            say("玻璃: " + cname(bg) + " 已加 Liquid Glass 背景 (" + f0(b[2]) + "x" + f0(b[3]) + ")");
+        } catch (e) { say("玻璃: 加在 " + cname(bg) + " 失败 " + e); }
+    }
+    if (!done && glassState.tried++ < 2) say("玻璃: 背景视图尺寸太小，未加");
+}
+
 // ---------------------------------------------------------------- the picture
 function natIconGet(bid, f) { return Q(K("UIImage"), "_applicationIconImageForBundleIdentifier:format:scale:", bid, f, scale); }
 function natFmtFor(bid, pt) {              // the smallest app icon format at least pt wide, else the largest
@@ -683,6 +754,7 @@ function nativeWatch(g, n) {               // every 0.4 s while it is shown
         Q(nat.lead, "setImage:", m === 3 ? nat.avB : nat.avS);
     if (m >= 1) natLeadLayout(m, changed);
     if (cfg.adapt && n % 3 === 0) adaptColors(false);
+    if (cfg.glass && changed && m >= 1) applyGlass(g);
     nat.lastMode = m;
     if (n < 160) after(0.4, () => nativeWatch(g, n + 1));
 }
@@ -923,6 +995,7 @@ function natPresent(icon, trailT, trailC, primT, secT, hold, own, bid, tag) {
     nativeWatch(g, 0);
     natAvApply(g, 0);
     if (cfg.adapt) after(0.25, () => { if (g === nat.gen && nat.assert) adaptColors(true); });
+    if (cfg.glass) after(0.15, () => { if (g === nat.gen && nat.assert) applyGlass(g); });
     if (startBig) natAlertLarge(g, 0);
     after(hold, () => natHoldEnd(g, 0));
     return true;
