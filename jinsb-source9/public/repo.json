@@ -33,7 +33,7 @@
    "description": "让通知在灵动岛里展开：应用图标、名称、标题和正文，点击打开通知，长按弹出系统通知卡片可直接回复。可选通透 Liquid Glass 背景、岛内下雪与应用名外的柔和发光，显示时长、字号、图标尺寸与颜色都能调。",
    "section": "System",
    "file": "packages/com.yangjiii.island-1.21.json",
-   "sha256": "a950075d512066faa479a45de2f92c500fa6e822a77e356e378b87e1ef5108fa",
+   "sha256": "7018991f0e8df58988b8aa9c8dc288917a7e605808635e31bfc7a7fd1d0a87a8",
    "icon": "icons/com.yangjiii.island.png"
   },
   {
