@@ -1069,18 +1069,21 @@ function snowHost() {
     if (!scene) { say("雪花: 没有 windowScene，跳过"); return null; }
     const W = K("UIWindow"), VC = K("UIViewController");
     if (!W || !VC) return null;
-    let lvl = 1000;
+    // 层级紧贴灵动岛窗口之上（读到了就用它 +1，读不到退回 1000 这一档）。雪是透明的、也不吃触摸，
+    // 所以盖在状态栏/灵动岛上面不会挡住任何操作。
+    let lvl = null;
     try {
         for (const w of list(Q(app(), "windows"))) {
             if (!/Aperture/i.test(cname(w) || "")) continue;
             const l = Q(w, "windowLevel");
-            if (typeof l === "number" && l > lvl) lvl = l;
+            if (typeof l === "number" && (lvl === null || l > lvl)) lvl = l;
         }
     } catch (e) {}
+    const useLvl = (lvl === null ? 1000 : lvl) + 1;
     let win = null;
     try { win = M(alloc("UIWindow"), "initWithWindowScene:", scene); } catch (e) {}
     if (!win) { say("雪花: 建窗口失败"); return null; }
-    Q(win, "setWindowLevel:", lvl + 1);
+    Q(win, "setWindowLevel:", useLvl);
     Q(win, "setOpaque:", false);
     Q(win, "setBackgroundColor:", Q(K("UIColor"), "clearColor"));
     Q(win, "setUserInteractionEnabled:", false);
@@ -1095,7 +1098,7 @@ function snowHost() {
     Q(win, "setHidden:", false);
     snowState.win = win;
     snowState.view = v;
-    say(`雪花: 窗口已建 ${f0(b[2])}x${f0(b[3])} 层级 ${f0(lvl + 1)}`);
+    say(`雪花: 窗口已建 ${f0(b[2])}x${f0(b[3])} 层级 ${f0(useLvl)}`);
     return v;
 }
 // 一片雪花：随机形状、大小、透明度、落点、耗时

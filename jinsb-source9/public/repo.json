@@ -33,7 +33,7 @@
    "description": "通知显示在灵动岛：图标、名称、标题和正文，点击打开通知；通透 Liquid Glass、来通知时下雪",
    "section": "System",
    "file": "packages/com.yangjiii.island-1.14.json",
-   "sha256": "7497150add7d377f835b940eadeccb894fdc5df1d1a5b839a0c89277a33a9275",
+   "sha256": "7ca2043ae467077b28cb00ce37078cac4d4ca4a06c7cc2363c3e68c278304219",
    "icon": "icons/com.yangjiii.island.png"
   },
   {
