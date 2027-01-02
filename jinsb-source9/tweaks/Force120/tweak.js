@@ -1,4 +1,4 @@
-// 120Hz 高刷 v1.1 —— jinsb 脚本插件（SpringBoard）
+// 120Hz 高刷 v1.2 —— jinsb 脚本插件（SpringBoard）
 //
 // 移植自 kolbicz/Cyanide 的 force120（CA_FORCE_120HZ），并加上实时帧率显示。
 //
@@ -17,9 +17,12 @@
 // 所有 hook 的方法都在 SpringBoard 主线程上被调用（jinsb 脚本的限制：hook 只对主线程调用生效）。
 // 1.1：加诊断日志（设置范围后回读、CADisplay 的 heartbeatRate/refreshRate、最小帧时长），并尝试
 //   CADisplay overrideMinimumFrameDuration: 8333333；帧率变化时把 CADisplay 的值一起写进日志。
+// 1.2：提交时的动画（CAAnimationImmutable）是只读的，在 -_setCARenderAnimation:layer: 里改它会报
+//   "CAAnimationImmutable: attempting to modify read-only animation"；改为在 -[CALayer addAnimation:forKey:]
+//   时（还是可变动画）就把范围设成 120，_setCARenderAnimation:layer: 只做诊断记录、不再修改。
 // 日志关键字 "[120Hz]"。
 
-const VERSION = "1.1";
+const VERSION = "1.2";
 const TAG = "[120Hz]";
 const RATE = 120;
 const RANGE_120 = [120, 120, 120];
@@ -167,12 +170,17 @@ function hookHome() {
                 return orig(RATE);
             })) n++;
         } catch (e) { say("hook CAAnimation setPreferredFramesPerSecond: " + e); }
+        // 提交时的动画是只读的 CAAnimationImmutable，不能在这里改属性（会抛 CAAnimationImmutable 错误）；
+        // 只记录前几次提交时的类名与范围，用来确认动画是不是带着 120 进来
+        var renderSaid = 0;
         try {
             if (hook("CAAnimation", "_setCARenderAnimation:layer:", function (self, orig, renderAnim, layer) {
-                if (cfg.home) {
+                if (cfg.home && renderSaid < 3) {
+                    renderSaid++;
                     try {
-                        self.setPreferredFrameRateRange_(RANGE_120);
-                        once("anim.render", "主屏幕 120Hz: CAAnimation _setCARenderAnimation:layer: 前设为 120");
+                        var r = null;
+                        try { r = self.preferredFrameRateRange(); } catch (e1) {}
+                        say("诊断: 动画提交 " + String(self.call("class")) + " range=" + fmt(r));
                     } catch (e) {}
                 }
                 return orig(renderAnim, layer);
@@ -182,8 +190,32 @@ function hookHome() {
         say("主屏幕 120Hz: 没有 CAAnimation");
     }
 
+    // 动画加进图层时还是可变对象：在这里把范围设成 120，之后 CA 复制出来的只读副本也会带着 120
+    if (C("CALayer")) {
+        var addSaid = 0;
+        try {
+            if (hook("CALayer", "addAnimation:forKey:", function (self, orig, anim, key) {
+                if (cfg.home && anim) {
+                    try {
+                        var r0 = null;
+                        try { r0 = anim.preferredFrameRateRange(); } catch (e1) {}
+                        anim.setPreferredFrameRateRange_(RANGE_120);
+                        if (addSaid < 3) {
+                            addSaid++;
+                            say("主屏幕 120Hz: CALayer addAnimation:forKey: " + String(anim.call("class")) + " 原 range=" + fmt(r0) + " -> 120");
+                        }
+                    } catch (e2) { once("layer.add.err", "主屏幕 120Hz: CALayer addAnimation:forKey: 设 120 失败 " + e2); }
+                }
+                return orig(anim, key);
+            })) n++;
+        } catch (e) { say("hook CALayer addAnimation:forKey: " + e); }
+    } else {
+        say("主屏幕 120Hz: 没有 CALayer");
+    }
+
     homeState.installed = true;
     homeState.n = n;
+    say("主屏幕 120Hz: hook " + n + " 个已装");
     return n;
 }
 

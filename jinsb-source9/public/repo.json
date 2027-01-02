@@ -5,12 +5,12 @@
   {
    "id": "com.ningyan.force120",
    "name": "120Hz 高刷",
-   "version": "1.1",
+   "version": "1.2",
    "author": "自殺劝阻接线员 (https://t.me/Cc_12578)",
    "description": "滚动与动画时请求 120Hz，并显示实时帧率",
    "section": "System",
-   "file": "packages/com.ningyan.force120-1.1.json",
-   "sha256": "0a99d58936395ebabce10d203da69d1130d246d80746baa68095af6c1ddff679",
+   "file": "packages/com.ningyan.force120-1.2.json",
+   "sha256": "cd6b87453175750fae4cf67db8b4531418a225fe547a21bb091ecd37e25e4861",
    "icon": "icons/com.ningyan.force120.png"
   },
   {
