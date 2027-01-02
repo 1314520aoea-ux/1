@@ -1,10 +1,12 @@
-// 120Hz 检测（设置）v1.0 —— jinsb 应用插件（app: com.apple.Preferences）
+// 120Hz 检测（酷安）v1.1 —— jinsb 应用插件（app: com.coolapk.app）
 //
 // 用来确认「App 内 120Hz」是否生效：在 App 进程里读环境变量 CA_FORCE_120HZ，再用一个显示链接测 App 内
 // 实际拿到的帧率。日志关键字 "[120Hz检测]"。
-// 用法：jinsb → Apps → 设置 → Inject，然后打开设置上下滑动，看日志里 [120Hz检测] 开头的行。
+// 1.1：jinsb 不允许注入 iOS 自带的系统应用（设置里点 Inject 会提示「不支持 iOS 自带的系统应用」），
+//   所以改注入第三方 App 酷安（com.coolapk.app）。
+// 用法：jinsb → Apps → 酷安 → 打开「120Hz 检测」开关 → Inject，然后打开酷安随便上下滑动，看日志里 [120Hz检测] 开头的行。
 //   * 环境 CA_FORCE_120HZ=1 且 App 内帧率 120 FPS → 注入生效、App 内 120 可用（主屏幕的 60/80 是 SpringBoard 被系统限住）
-//   * 环境 CA_FORCE_120HZ=(没有) → 注入没进到 App（看主插件日志有没有「已为即将启动的 设置 注入」）
+//   * 环境 CA_FORCE_120HZ=(没有) → 注入没进到 App（看主插件日志有没有「已为即将启动的 com.coolapk.app 注入」）
 //   * 环境有 1 但帧率 60 → 这个系统版本上光靠环境变量不够，需要别的方法
 
 function say() {
@@ -22,6 +24,7 @@ function hzOf(v) {
     return Math.round(n);
 }
 
+try { say("运行在 " + C("NSBundle").mainBundle().bundleIdentifier()); } catch (e) {}
 try {
     var pi = C("NSProcessInfo").processInfo();
     var env = pi.environment();

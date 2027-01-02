@@ -43,7 +43,11 @@
 //   3) 隐藏类名带 Curtain / GainMap 的视图（记下原值，收起时还原）；
 //   4) Aperture 窗口 isOpaque 改为 NO（收起时还原）；
 //   5) 在容器最底层插入 UIVisualEffectView(UIGlassEffect)，尺寸跟容器 bounds 走，模式变化时更新尺寸。
-const VERSION = "1.11";
+// 1.12：1.11 真机生效后玻璃太透（壁纸/图标直接透出来），关掉文字自适应时白字在浅色背景上看不清。加一层随背景明暗
+//   变化的底色层（scrim）：文字自适应开时，背景亮 -> 浅色底 + 深色字，背景暗 -> 深色底 + 浅色字；文字自适应关时
+//   固定深色底（黑 0.38）配默认白字；UIGlassEffect 若支持 setTintColor: 也同步设上。底色层插在玻璃上面（index 1）、
+//   内容下面，清底色的遍历会跳过它和玻璃视图，收起时一并移除。
+const VERSION = "1.12";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -549,6 +553,7 @@ function adaptColors(force) {
     if (dark !== adaptState.dark) {
         adaptState.dark = dark;
         say(`自适应: 背景${bd.src === "快照" ? "亮度" : "（按状态栏文字亮度）"} ${f2(bd.L)}（${bd.src}）-> ${dark ? "深色文字" : "浅色文字"}`);
+        glassTintUpdate();
     }
     const m = natMode();
     if (m < 1) {
@@ -581,7 +586,7 @@ function adaptColors(force) {
 //             UIImageView 427x311
 //       _SBSystemApertureContentBorderView 412x96
 // 黑色来自容器链路里不透明的底色/图层底色（以及灵动岛窗口本身的不透明底）。所以整棵子树按底色清：
-const glassState = { applied: null, dumped: false, tried: 0, last: "", bg: [], lbg: [], hid: [], op: [] };
+const glassState = { applied: null, scrim: null, scrimKey: "", effect: null, dumped: false, tried: 0, last: "", bg: [], lbg: [], hid: [], op: [] };
 function shortColor(c) { try { const s = String(c); return s.length > 44 ? s.slice(0, 44) : s; } catch (e) { return "?"; } }
 function isClearColor(c) {
     if (!c) return true;
@@ -646,6 +651,7 @@ function makeGlassView(frame) {
         if (!eff) return null;
         const v = M(M(VE, "alloc"), "initWithEffect:", eff);
         if (!v) return null;
+        glassState.effect = eff;
         Q(v, "setFrame:", frame);
         Q(v, "setAutoresizingMask:", 1 | 2 | 8 | 16);
         Q(v, "setUserInteractionEnabled:", false);
@@ -664,6 +670,25 @@ function hideCurtains(v, d, hit) {
         for (const s of list(Q(v, "subviews"))) hideCurtains(s, d + 1, hit);
     } catch (e) {}
 }
+// 底色层颜色：自适应开且背景亮 -> 白 0.55（配深色字）；否则黑 0.38（配浅色字）
+function glassScrimLight() { return cfg.adapt && adaptState.dark === true; }
+function glassScrimColor() {
+    return glassScrimLight() ? Q(white(), "colorWithAlphaComponent:", 0.55) : black(0.38);
+}
+function glassScrimSay(light) {
+    say("玻璃: 底色层 " + (light ? "浅色（背景亮，配深色字）" : "深色（背景暗或自适应关，配浅色字）"));
+}
+// 自适应检测到背景明暗变化时调用：更新底色层和 UIGlassEffect 的 tintColor
+function glassTintUpdate() {
+    if (!cfg.glass || !glassState.scrim) return;
+    const key = glassScrimLight() ? "light" : "dark";
+    if (key === glassState.scrimKey) return;
+    glassState.scrimKey = key;
+    const c = glassScrimColor();
+    Q(glassState.scrim, "setBackgroundColor:", c);
+    try { if (glassState.effect && has(glassState.effect, "setTintColor:")) Q(glassState.effect, "setTintColor:", c); } catch (e) {}
+    glassScrimSay(key === "light");
+}
 function applyGlass(g) {
     if (!cfg.glass || g !== nat.gen || !nat.assert) return;
     if (!findIsland()) { if (glassState.tried++ < 2) say("玻璃: 没找到灵动岛容器视图"); return; }
@@ -673,6 +698,7 @@ function applyGlass(g) {
     const notes = [];
     function clearIn(v, d) {
         if (!v || d > 9) return;
+        if (same(v, glassState.applied) || same(v, glassState.scrim)) return;   // 自己的玻璃和底色层不动
         try {
             const cn = cname(v) || "";
             if (/Curtain|GainMap/i.test(cn) && Q(v, "isHidden") !== true) {
@@ -726,6 +752,33 @@ function applyGlass(g) {
     } else {
         Q(gv, "setFrame:", [0, 0, b[2], b[3]]);
     }
+    if (gv) {
+        let sc = glassState.scrim;
+        try { if (sc && !Q(sc, "superview")) sc = null; } catch (e) { sc = null; }
+        if (!sc) {
+            sc = M(alloc("UIView"), "init");
+            if (sc) {
+                Q(sc, "setFrame:", [0, 0, b[2], b[3]]);
+                Q(sc, "setAutoresizingMask:", 1 | 2 | 8 | 16);
+                Q(sc, "setUserInteractionEnabled:", false);
+                Q(islandView, "insertSubview:atIndex:", sc, 1);
+                glassState.scrim = sc;
+                glassState.scrimKey = "";
+            }
+        } else {
+            Q(sc, "setFrame:", [0, 0, b[2], b[3]]);
+        }
+        if (sc) {
+            const key = glassScrimLight() ? "light" : "dark";
+            if (glassState.scrimKey !== key) {
+                glassState.scrimKey = key;
+                const c = glassScrimColor();
+                Q(sc, "setBackgroundColor:", c);
+                try { if (glassState.effect && has(glassState.effect, "setTintColor:")) Q(glassState.effect, "setTintColor:", c); } catch (e) {}
+                glassScrimSay(key === "light");
+            }
+        }
+    }
     const summary = "清底 " + cleared + " 图层底 " + layerN + " 隐藏 " + hid + " 窗口 " + opaqueN + " 玻璃 " + (gv ? "已插入" : "无") + " " + f0(b[2]) + "x" + f0(b[3]);
     if (summary !== glassState.last) {
         glassState.last = summary;
@@ -734,6 +787,8 @@ function applyGlass(g) {
 }
 // 元素收起：把清掉的底色、隐藏的视图、窗口不透明改回去，并移除玻璃视图
 function glassRestore() {
+    if (glassState.scrim) { try { Q(glassState.scrim, "removeFromSuperview"); } catch (e) {} glassState.scrim = null; glassState.scrimKey = ""; }
+    glassState.effect = null;
     if (glassState.applied) { try { Q(glassState.applied, "removeFromSuperview"); } catch (e) {} glassState.applied = null; }
     for (const r of glassState.bg) { try { Q(r.v, "setBackgroundColor:", r.c); } catch (e) {} }
     for (const r of glassState.lbg) { try { Q(Q(r.v, "layer"), "setBackgroundColor:", r.c); } catch (e) {} }

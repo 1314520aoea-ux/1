@@ -16,24 +16,24 @@
   {
    "id": "com.ningyan.force120.probe",
    "name": "120Hz 检测",
-   "version": "1.0",
+   "version": "1.1",
    "author": "自殺劝阻接线员 (https://t.me/Cc_12578)",
-   "description": "在设置 App 里检查 CA_FORCE_120HZ 环境变量并测 App 内实际帧率（日志关键字 [120Hz检测]）",
+   "description": "在酷安 App 里检查 CA_FORCE_120HZ 环境变量并测 App 内实际帧率（日志关键字 [120Hz检测]；jinsb 不能注入系统自带的设置，所以放在第三方 App）",
    "section": "Apps",
-   "app": "com.apple.Preferences",
-   "file": "packages/com.ningyan.force120.probe-1.0.json",
-   "sha256": "3cc1e5cda16b8e4fdb62a695ca542d4c61d7a629f398d7f60386cd891b361995",
+   "app": "com.coolapk.app",
+   "file": "packages/com.ningyan.force120.probe-1.1.json",
+   "sha256": "e4c9317016b2cb481c303712f81c94d139adafad0eb47de082e2e858b60ee659",
    "icon": "icons/com.ningyan.force120.probe.png"
   },
   {
    "id": "com.yangjiii.island",
    "name": "灵动岛通知",
-   "version": "1.11",
+   "version": "1.12",
    "author": "YangJiiii（汉化修复：自殺劝阻接线员 https://t.me/Cc_12578）",
    "description": "通知显示在灵动岛：图标、名称、标题和正文，点击打开通知",
    "section": "System",
-   "file": "packages/com.yangjiii.island-1.11.json",
-   "sha256": "8b05ac2e18e0f5832c6617bc6d4d9ff8d490de10fe9e137cafe87246c4071de7",
+   "file": "packages/com.yangjiii.island-1.12.json",
+   "sha256": "9e72884c2f7b610f60a39fbb6a9da4ca27a20fea760b5c29bad7af61069f5c41",
    "icon": "icons/com.yangjiii.island.png"
   },
   {

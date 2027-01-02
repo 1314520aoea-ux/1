@@ -1,9 +1,9 @@
 {
  "id": "com.ningyan.force120.probe",
  "name": "120Hz 检测",
- "version": "1.0",
+ "version": "1.1",
  "author": "自殺劝阻接线员 (https://t.me/Cc_12578)",
  "section": "Apps",
- "app": "com.apple.Preferences",
- "description": "在设置 App 里检查 CA_FORCE_120HZ 环境变量并测 App 内实际帧率（日志关键字 [120Hz检测]）"
+ "app": "com.coolapk.app",
+ "description": "在酷安 App 里检查 CA_FORCE_120HZ 环境变量并测 App 内实际帧率（日志关键字 [120Hz检测]；jinsb 不能注入系统自带的设置，所以放在第三方 App）"
 }
