@@ -1,7 +1,7 @@
 {
  "id": "com.ningyan.force120",
  "name": "120Hz 高刷",
- "version": "1.4",
+ "version": "1.5",
  "author": "自殺劝阻接线员 (https://t.me/Cc_12578)",
  "section": "System",
  "description": "新打开的 App 请求 120Hz，并显示实时帧率",

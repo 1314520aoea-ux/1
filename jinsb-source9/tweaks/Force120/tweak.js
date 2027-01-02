@@ -1,4 +1,4 @@
-// 120Hz 高刷 v1.4 —— jinsb 脚本插件（SpringBoard）
+// 120Hz 高刷 v1.5 —— jinsb 脚本插件（SpringBoard）
 //
 // 移植自 kolbicz/Cyanide 的 force120（CA_FORCE_120HZ），并加上实时帧率显示。
 //
@@ -17,9 +17,11 @@
 //    系统限制显示 60（静止）/ 80（滑动）；进 App 滚动时如果 App（已注入 CA_FORCE_120HZ）把面板拉到 120，
 //    这里也会显示 120。
 //
+// 1.5：每次给 App 注入都写日志（带 App 的 bundle id，不再只记前 3 次）；帧率胶囊仍只反映 SpringBoard 自己
+//   （主屏幕 60/80），App 内实际帧率用同源的「120Hz 检测」插件在设置里测。
 // 日志关键字 "[120Hz]"。
 
-const VERSION = "1.4";
+const VERSION = "1.5";
 const TAG = "[120Hz]";
 const HUD_RANGE = [10, 120, 120];          // 最小 10 保证系统能满足，最大/首选 120
 const FPS_POLL = 0.5;
@@ -40,6 +42,26 @@ function num(v, d) { var n = Number(v); return isFinite(n) ? n : d; }
 var said = {};
 function once(key, msg) { if (said[key]) return; said[key] = true; say(msg); }
 function fmt(v) { try { return JSON.stringify(v); } catch (e) { return String(v); } }
+function call(obj, sel) {
+    try {
+        if (!obj) return null;
+        var fn = obj[sel];
+        if (typeof fn !== "function") return null;
+        var r = fn.call(obj);
+        return r === undefined ? null : r;
+    } catch (e) { return null; }
+}
+// 从 entity / context / 进程上下文里尽力取 App 的 bundle id（取不到就空）
+function appIdOf(entity, context, r) {
+    var v;
+    v = call(entity, "bundleIdentifier"); if (v) return String(v);
+    var app = call(entity, "application");
+    v = call(app, "bundleIdentifier"); if (v) return String(v);
+    v = call(call(app, "info"), "bundleIdentifier"); if (v) return String(v);
+    v = call(call(r, "identity"), "bundleIdentifier"); if (v) return String(v);
+    v = call(context, "bundleIdentifier"); if (v) return String(v);
+    return "";
+}
 
 // CADisplay（QuartzCore）：refreshRate / hardwareRefreshRate / heartbeatRate 是周期（秒），换算成 Hz；
 // minimumFrameDuration 是心跳（1/240 秒）的份数：2 = 1/120 秒 = 120Hz
@@ -90,7 +112,8 @@ function hookApps() {
                         env.CA_FORCE_120HZ = "1";
                         r.setEnvironment_(env);
                         appsState.count++;
-                        if (appsState.count <= 3) say("App 内 120Hz: 已为即将启动的 App 注入 CA_FORCE_120HZ=1（第 " + appsState.count + " 次）");
+                        var bid = appIdOf(entity, context, r);
+                        say("App 内 120Hz: 已为即将启动的 " + (bid || "App") + " 注入 CA_FORCE_120HZ=1（第 " + appsState.count + " 次）");
                     }
                 }
             } catch (e) { say("App 内 120Hz: 注入环境失败 " + e); }

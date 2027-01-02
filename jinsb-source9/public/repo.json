@@ -5,13 +5,25 @@
   {
    "id": "com.ningyan.force120",
    "name": "120Hz 高刷",
-   "version": "1.4",
+   "version": "1.5",
    "author": "自殺劝阻接线员 (https://t.me/Cc_12578)",
    "description": "新打开的 App 请求 120Hz，并显示实时帧率",
    "section": "System",
-   "file": "packages/com.ningyan.force120-1.4.json",
-   "sha256": "c0a19aa09b9f98bd2a803bb78a411607b0894d8442bb8f56e960dab76fa1dcb7",
+   "file": "packages/com.ningyan.force120-1.5.json",
+   "sha256": "26a8ea480f0df4b92652645b4c638257332e94f0e9d2ebfbce3eea3c579d393a",
    "icon": "icons/com.ningyan.force120.png"
+  },
+  {
+   "id": "com.ningyan.force120.probe",
+   "name": "120Hz 检测",
+   "version": "1.0",
+   "author": "自殺劝阻接线员 (https://t.me/Cc_12578)",
+   "description": "在设置 App 里检查 CA_FORCE_120HZ 环境变量并测 App 内实际帧率（日志关键字 [120Hz检测]）",
+   "section": "Apps",
+   "app": "com.apple.Preferences",
+   "file": "packages/com.ningyan.force120.probe-1.0.json",
+   "sha256": "3cc1e5cda16b8e4fdb62a695ca542d4c61d7a629f398d7f60386cd891b361995",
+   "icon": "icons/com.ningyan.force120.probe.png"
   },
   {
    "id": "com.yangjiii.island",
