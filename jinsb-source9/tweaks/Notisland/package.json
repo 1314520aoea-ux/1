@@ -1,7 +1,7 @@
 {
  "id": "com.yangjiii.island",
  "name": "灵动岛通知",
- "version": "1.6",
+ "version": "1.7",
  "author": "YangJiiii（汉化修复：自殺劝阻接线员 https://t.me/Cc_12578）",
  "section": "System",
  "description": "通知显示在灵动岛：图标、名称、标题和正文，点击打开通知",

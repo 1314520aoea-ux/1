@@ -25,7 +25,9 @@
 // 1.5：过渡更自然——长按后重新弹出的横幅隐藏（不闪一下横幅），灵动岛元素保留到长按卡片真正出现（longLookWillPresent）才收起。
 // 1.6：正在播放音乐等实时活动把灵动岛撑成大号时，原来会把通知交给系统横幅，但系统随后以 dismissOverlays 收掉（通知丢失）；
 //   改为照样用元素接管；元素 0.8 秒未展开（大号位置被实时活动占着）时在显示时长内再请求几次。
-const VERSION = "1.6";
+// 1.7：「自己的元素刚收起」的保留横幅窗口从 1.5 秒缩到 0.4 秒（元素收起动画的时间）：音乐在放时元素结束后
+//   灵动岛马上又被实时活动撑成大号，1.5 秒窗口内来的下一条通知会被误判成「刚收起」而丢掉。
+const VERSION = "1.7";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -245,8 +247,8 @@ function bannerRead(r, vc, land, hookMs) {
     if (bid) r.bid = bid;
     islandRect();
     // 灵动岛被实时活动（音乐等）撑成大号时，系统会把通知横幅直接 dismissOverlays 掉（通知就丢了），所以照样用自己的元素接管；
-    // 只有自己的元素刚收起 1.5 秒内、灵动岛还没缩回去时，才保留系统横幅
-    const justGone = islandBig && !nat.assert && natGoneAgo() <= 1.5;
+    // 只有自己的元素刚收起 0.4 秒内（收起动画还没走完）、灵动岛还没缩回去时，才保留系统横幅
+    const justGone = islandBig && !nat.assert && natGoneAgo() <= 0.4;
     const liveBig = islandBig && !nat.assert && !justGone;
     if (liveBig) say(`横幅 ${bid || "-"}: 灵动岛被实时活动占用（大号），仍用元素接管`);
     if (view && !land && !justGone) {
