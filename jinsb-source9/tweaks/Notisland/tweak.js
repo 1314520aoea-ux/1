@@ -47,7 +47,18 @@
 //   变化的底色层（scrim）：文字自适应开时，背景亮 -> 浅色底 + 深色字，背景暗 -> 深色底 + 浅色字；文字自适应关时
 //   固定深色底（黑 0.38）配默认白字；UIGlassEffect 若支持 setTintColor: 也同步设上。底色层插在玻璃上面（index 1）、
 //   内容下面，清底色的遍历会跳过它和玻璃视图，收起时一并移除。
-const VERSION = "1.12";
+// 1.13（1.12 真机：微信图标消失、R 角变直角、白字压白底）：
+//   1) R 角：1.11 把黑色胶囊（UIView 411x95）的底色清成 nil 换来透出壁纸，但胶囊的圆角是画在它自己 layer 上的，
+//      底一清、形状也就没了；我插进去的 UIVisualEffectView / 底色层都是矩形，于是直角露出来。1.13 在清底之前把
+//      「和容器差不多大的视图」的 layer.cornerRadius 记下来，玻璃视图与底色层都按这个半径 setCornerRadius +
+//      setClipsToBounds，形状重新由这两层负责（容器 412x96 -> 半径 47.5，收到 idle 125x37 -> 18.5）。
+//   2) 文字/底色：1.12 的底色层按「背景明暗」选，可用户在设置里固定了浅色字时，背景亮就给白底 + 白字，字直接没了。
+//      1.13 改为底色层跟「文字颜色的明暗」走：字浅 -> 黑 0.45，字深 -> 白 0.62。哪一头都不会同色相撞。
+//   3) 微信图标消失：群头像的角标是插件自己加的 UIImageView（nat.badge），它挂在 leading 的 providedView 上，
+//      元素收起时没有摘掉；下一个元素又新建一个，旧的就留在原地（截图上那个浮在右下角的微信图标）。1.13 在
+//      nativeHide 里把它 removeFromSuperview，并在 next element 之前清空；角标尺寸也做了上限保护，providedView
+//      一旦被撑大就不按 bounds 摆，改用图标自己的边长。
+const VERSION = "1.13";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -385,7 +396,7 @@ function longLookWillPresent() {                                // pulled down: 
 const nat = {
     el: null, assert: null, alert: null, alertBlk: null, alertAssert: null, trail: null, trailText: null, trailC: null,
     lastMode: -1, lead: null, iconS: null, iconB: null, keep: null, gen: 0, owner: null, bid: null, openAt: 0, goneAt: 0,
-    lastAt: 0, src: null, badge: null, av: null, avS: null, avB: null, avRound: 0,
+    lastAt: 0, src: null, badge: null, badgeHost: null, av: null, avS: null, avB: null, avRound: 0, avView: null,
     holdUntil: 0, last: null, reason: null, reasonsLogged: false,
     host: null, registering: false, reopens: 0, reopening: false, retries: 0,
     dest: null, passThrough: 0, wantLongLook: false, sawLongLook: false, passVC: null, longPressing: false,
@@ -402,6 +413,17 @@ function natImage(img) {
     return img ? M(a, "initWithImage:", img) : M(a, "initWithSystemImageName:", "bell.fill");
 }
 function natSet(o, sel, v) { if (v && T(o, sel, v) === FAIL) say(`${cname(o)} 没有 ${sel}`); }
+// 插件自己加的角标视图：元素收起时必须摘掉。1.12 及以前只 setHidden，不 removeFromSuperview，
+// providedView 被复用/替换后它就留在系统视图上（截图上浮在右下角的微信图标），下一个元素再叠一个新的。
+function natBadgeDrop() {
+    const b = nat.badge;
+    nat.badge = null;
+    nat.badgeHost = null;
+    nat.avView = null;
+    if (!b) return;
+    try { Q(b, "setHidden:", true); } catch (e) {}
+    try { Q(b, "removeFromSuperview"); } catch (e) {}
+}
 function natGoneAgo() { return nat.goneAt > 0 ? now() - nat.goneAt : 1e9; }
 function natMode() { const m = Q(nat.el, "layoutMode"); return typeof m === "number" ? m : -9; }
 
@@ -428,6 +450,7 @@ function natAlertOff(why) {
 function nativeHide(why) {
     const a = nat.assert, el = nat.el;
     glassRestore();
+    natBadgeDrop();                        // 角标是插件加的，不能留在系统的 leading 视图上
     natAlertOff(why);
     nat.assert = nat.owner = nat.bid = nat.host = null;
     nat.gen++;
@@ -449,11 +472,17 @@ function natEnd(why) {
 // 用户在设置里指定了颜色的项保持用户设置；不改文字内容、不动左侧图标。
 const adaptState = { dark: null, applied: null, L: null, tried: 0, lastAt: 0, waits: 0 };
 function black(a) { const c = Q(K("UIColor"), "blackColor"); return !c ? null : (a >= 1 ? c : Q(c, "colorWithAlphaComponent:", a)); }
+// adaptState.dark 的语义是「背景暗」。三态：
+//   文字自适应关 -> 用户默认（白字/灰字），一个字都不改；
+//   自适应开 + 背景暗 -> 浅色字（默认白）；
+//   自适应开 + 背景亮 -> 深色字（黑，带透明度）。
+// 1.12 及以前这里写成 `isDarkBg() ? 黑 : 白`，与语义相反，而且关掉自适应后仍会返回黑字：
+// 截图里白字压在浅灰底上、关自适应字也不变白，都是这个原因。
 function isDarkBg() { return cfg.adapt && adaptState.dark === true; }
-function curTitleC() { return (!cfg.titleFixed && isDarkBg()) ? (black(0.92) || cfg.titleC) : cfg.titleC; }
-function curBodyC() { return (!cfg.bodyFixed && isDarkBg()) ? (black(0.62) || cfg.bodyC) : cfg.bodyC; }
-function curNameC(accent) { if (cfg.nameFixed) return cfg.nameC; return isDarkBg() ? (black(0.85) || white()) : (accent || white()); }
-function curNowC() { return isDarkBg() ? (black(0.45) || grey()) : grey(); }
+function curTitleC() { return (!cfg.adapt || cfg.titleFixed || isDarkBg()) ? cfg.titleC : (black(0.92) || cfg.titleC); }
+function curBodyC() { return (!cfg.adapt || cfg.bodyFixed || isDarkBg()) ? cfg.bodyC : (black(0.62) || cfg.bodyC); }
+function curNameC(accent) { if (cfg.nameFixed) return cfg.nameC; return (!cfg.adapt || isDarkBg()) ? (accent || white()) : (black(0.85) || white()); }
+function curNowC() { return (!cfg.adapt || isDarkBg()) ? grey() : (black(0.45) || grey()); }
 
 // 灵动岛那一块的屏幕快照（UIScreen 私有方法；取不到就退回 UIScreen.snapshot）
 function screenSnapshotImage(rect) {
@@ -529,12 +558,12 @@ function statusBarProbe() {
     } catch (e) {}
     return null;
 }
-// 取背景明暗：先快照（如果系统还有），再状态栏文字颜色
+// 取背景明暗：先快照（如果系统还有），再状态栏文字颜色。dark 一律表示「背景暗」。
 function probeBackdrop() {
     const img = screenSnapshotImage(islandR);
     if (img) {
         const L = averageLuminance(img);
-        if (L !== null && L !== undefined) return { dark: L > 0.56, L: L, src: "快照" };
+        if (L !== null && L !== undefined) return { dark: L < 0.5, L: L, src: "快照" };   // 快照亮 -> 背景亮
     }
     const sb = statusBarProbe();
     if (sb) return { dark: sb.dark, L: sb.L, src: "状态栏" };
@@ -552,7 +581,7 @@ function adaptColors(force) {
     const dark = bd.dark;
     if (dark !== adaptState.dark) {
         adaptState.dark = dark;
-        say(`自适应: 背景${bd.src === "快照" ? "亮度" : "（按状态栏文字亮度）"} ${f2(bd.L)}（${bd.src}）-> ${dark ? "深色文字" : "浅色文字"}`);
+        say(`自适应: 背景${bd.src === "快照" ? "亮度" : "（按状态栏文字亮度）"} ${f2(bd.L)}（${bd.src}）-> ${dark ? "背景暗，用浅色字" : "背景亮，用深色字"}`);
         glassTintUpdate();
     }
     const m = natMode();
@@ -641,7 +670,42 @@ function dumpGlassDiag() {
         }
     } catch (e) { say("玻璃诊断: 层级失败 " + e); }
 }
-function makeGlassView(frame) {
+// 圆角：清底之前先把胶囊本体的圆角量出来（真机展开 412x96 的那个黑底 UIView 411x95 把形状画在自己的 layer 上，
+// 底一清形状就没了）；量不到就按高度的一半（胶囊）。玻璃层与底色层都用这个半径，R 角就回来了。
+function glassRadiusNear(b) {
+    let r = 0;
+    function walk(v, d) {
+        if (!v || d > 9) return;
+        try {
+            if (!same(v, glassState.applied) && !same(v, glassState.scrim)) {
+                const vb = Q(v, "bounds") || [0, 0, 0, 0];
+                if (vb[2] >= b[2] * 0.9 && vb[3] >= b[3] * 0.9 && vb[2] <= b[2] * 1.35) {
+                    const cr = Q(Q(v, "layer"), "cornerRadius");
+                    if (typeof cr === "number" && cr > r) r = cr;
+                }
+            }
+            for (const s of list(Q(v, "subviews"))) walk(s, d + 1);
+        } catch (e) {}
+    }
+    for (const w of apertureWindows()) walk(w, 0);
+    return r;
+}
+function glassCornerRadius(b) {
+    const h = b[3] > 1 ? b[3] : 0;
+    if (!(h > 0)) return 0;
+    const r = glassRadiusNear(b);
+    return r >= h * 0.25 ? r : h / 2;
+}
+function glassRound(v, radius) {
+    if (!v) return;
+    try {
+        const l = Q(v, "layer"), r = radius > 0 ? radius : 0;
+        Q(l, "setCornerRadius:", r);
+        Q(l, "setMasksToBounds:", r > 0);
+        Q(v, "setClipsToBounds:", r > 0);
+    } catch (e) {}
+}
+function makeGlassView(frame, radius) {
     try {
         const G = K("UIGlassEffect"), VE = K("UIVisualEffectView");
         if (!G || !VE) return null;
@@ -655,6 +719,7 @@ function makeGlassView(frame) {
         Q(v, "setFrame:", frame);
         Q(v, "setAutoresizingMask:", 1 | 2 | 8 | 16);
         Q(v, "setUserInteractionEnabled:", false);
+        glassRound(v, radius);
         return v;
     } catch (e) { return null; }
 }
@@ -670,13 +735,19 @@ function hideCurtains(v, d, hit) {
         for (const s of list(Q(v, "subviews"))) hideCurtains(s, d + 1, hit);
     } catch (e) {}
 }
-// 底色层颜色：自适应开且背景亮 -> 白 0.55（配深色字）；否则黑 0.38（配浅色字）
-function glassScrimLight() { return cfg.adapt && adaptState.dark === true; }
+// 底色层颜色：跟「文字颜色的明暗」走，绝不同色相撞。
+//   文字自适应开且背景亮 -> 深色字，所以要浅底（白 0.62）；
+//   文字自适应开背景暗 / 文字自适应关（默认白字）-> 深底（黑 0.45）。
+function textIsDark() {
+    if (cfg.titleFixed) return luminanceOfColor(cfg.titleC) !== null && luminanceOfColor(cfg.titleC) < 0.5;
+    return cfg.adapt && adaptState.dark === true;
+}
+function glassScrimLight() { return textIsDark(); }
 function glassScrimColor() {
-    return glassScrimLight() ? Q(white(), "colorWithAlphaComponent:", 0.55) : black(0.38);
+    return glassScrimLight() ? Q(white(), "colorWithAlphaComponent:", 0.62) : black(0.45);
 }
 function glassScrimSay(light) {
-    say("玻璃: 底色层 " + (light ? "浅色（背景亮，配深色字）" : "深色（背景暗或自适应关，配浅色字）"));
+    say("玻璃: 底色层 " + (light ? "浅色（配深色字）" : "深色（配浅色字）"));
 }
 // 自适应检测到背景明暗变化时调用：更新底色层和 UIGlassEffect 的 tintColor
 function glassTintUpdate() {
@@ -744,13 +815,15 @@ function applyGlass(g) {
         }
     } catch (e) {}
     const b = Q(islandView, "bounds") || [0, 0, 0, 0];
+    const radius = glassCornerRadius(b);            // 胶囊半径：玻璃层与底色层共用，R 角由它们负责
     let gv = glassState.applied;
     try { if (gv && !Q(gv, "superview")) gv = null; } catch (e) { gv = null; }
     if (!gv) {
-        gv = makeGlassView([0, 0, b[2], b[3]]);
+        gv = makeGlassView([0, 0, b[2], b[3]], radius);
         if (gv) { Q(islandView, "insertSubview:atIndex:", gv, 0); glassState.applied = gv; }
     } else {
         Q(gv, "setFrame:", [0, 0, b[2], b[3]]);
+        glassRound(gv, radius);
     }
     if (gv) {
         let sc = glassState.scrim;
@@ -761,12 +834,14 @@ function applyGlass(g) {
                 Q(sc, "setFrame:", [0, 0, b[2], b[3]]);
                 Q(sc, "setAutoresizingMask:", 1 | 2 | 8 | 16);
                 Q(sc, "setUserInteractionEnabled:", false);
+                glassRound(sc, radius);
                 Q(islandView, "insertSubview:atIndex:", sc, 1);
                 glassState.scrim = sc;
                 glassState.scrimKey = "";
             }
         } else {
             Q(sc, "setFrame:", [0, 0, b[2], b[3]]);
+            glassRound(sc, radius);
         }
         if (sc) {
             const key = glassScrimLight() ? "light" : "dark";
@@ -779,7 +854,8 @@ function applyGlass(g) {
             }
         }
     }
-    const summary = "清底 " + cleared + " 图层底 " + layerN + " 隐藏 " + hid + " 窗口 " + opaqueN + " 玻璃 " + (gv ? "已插入" : "无") + " " + f0(b[2]) + "x" + f0(b[3]);
+    const summary = "清底 " + cleared + " 图层底 " + layerN + " 隐藏 " + hid + " 窗口 " + opaqueN +
+        " 玻璃 " + (gv ? "已插入" : "无") + " " + f0(b[2]) + "x" + f0(b[3]) + " 圆角 " + f1(radius);
     if (summary !== glassState.last) {
         glassState.last = summary;
         say("玻璃: " + summary + (notes.length ? " [" + notes.slice(0, 8).join("; ") + "]" : "") + (gv ? "" : "（UIGlassEffect / UIVisualEffectView 不可用）"));
@@ -839,11 +915,12 @@ function natAvSet(av) {
 function width(v) { const b = Q(v, "bounds"); return Array.isArray(b) ? b[2] : 0; }
 // the picture and the badge of the stock icon (none when the banner has none, a plain app notification)
 function natAvRead(src) {
-    const out = { av: null, badge: null, round: 0 };
+    const out = { av: null, badge: null, round: 0, view: null };
     if (!src) return out;
     const IV = K("UIImageView"), avv = findIn(src, K("NCAvatarView")), aiv = avv ? findIn(avv, IV) : null;
     if (aiv) {
         out.av = Q(aiv, "image");
+        out.view = aiv;                                        // 角标要贴着这张图摆，不能用 providedView 的 bounds
         const w = width(aiv), wv = width(avv);
         const k = w > 0 ? (Q(Q(aiv, "layer"), "cornerRadius") || 0) / w : 0, k2 = wv > 0 ? (Q(Q(avv, "layer"), "cornerRadius") || 0) / wv : 0;
         out.round = Math.max(k, k2);
@@ -857,7 +934,10 @@ function natAvRead(src) {
 }
 // the leading view at the size of the settings; a group's picture gets its corner and the badge at its lower right
 function natLeadLayout(m, tell) {
-    if (m < 1 && !tell) return;
+    // 模式 0 时元素还没展开、尺寸也没定，不摆位置；但群头像的角标要在这时候就建好挂上，
+    // 否则元素一路 0 -> 3 就先露一张没有角标的头像（真机上还会因为没挂上而找不到宿主）。
+    if (m < 1 && !tell && !nat.av) return;
+    if (m < 1 && !nat.badge && !nat.av) return;
     const pv = Q(nat.lead, "providedView");
     if (!pv) { if (tell) say("图标: 没有 leading 视图"); return; }
     const s = m === 3 ? cfg.szB : cfg.szS;
@@ -871,12 +951,29 @@ function natLeadLayout(m, tell) {
     }
     if (nat.av && !nat.badge) {
         nat.badge = M(alloc("UIImageView"), "initWithFrame:", [0, 0, 0, 0]);
-        Q(nat.badge, "setAutoresizingMask:", 1 | 2 | 8 | 16);
-        Q(pv, "addSubview:", nat.badge);
+        if (nat.badge) {
+            Q(nat.badge, "setAutoresizingMask:", 1 | 2 | 8 | 16);
+            Q(nat.badge, "setUserInteractionEnabled:", false);
+            Q(pv, "addSubview:", nat.badge);      // 建好就挂上，不等下一次回读
+            nat.badgeHost = pv;
+        }
     }
+    // 角标摆在下右角：用「图标自己的边长 s」而不是 providedView 的 bounds。providedView 一旦被系统撑大
+    // （或有别的视图留在里面），按 bounds 算会把角标推到很远的地方——截图上浮在右下角的那颗微信图标。
     const b = Q(pv, "bounds") || [0, 0, 0, 0];
     if (nat.badge) {
-        const w = b[2] > 1 ? Math.min(b[2], b[3]) : s, k = w * 0.42, want = [b[2] - k, b[3] - k, k, k];
+        const side = b[2] > 1 && b[3] > 1 ? Math.min(b[2], b[3]) : s;
+        const base = s > 1 ? Math.min(side, s) : side;          // 图标边长（不超过 providedView）
+        const k = Math.max(6, base * 0.42);
+        // leading 视图换了宿主（系统复用了另一个 providedView）时把角标挪过去
+        if (!same(nat.badgeHost, pv)) { try { Q(pv, "addSubview:", nat.badge); nat.badgeHost = pv; } catch (e) {} }
+        let want = [b[2] - k, b[3] - k, k, k];
+        if (nat.avView) {                                   // 有原图视图时直接贴它的右下角（最准）
+            try {
+                const f = Q(pv, "convertRect:fromView:", Q(nat.avView, "bounds"), nat.avView);
+                if (Array.isArray(f) && f[2] > 1) want = [f[0] + f[2] - k * 0.92, f[1] + f[3] - k * 0.92, k, k];
+            } catch (e) {}
+        }
         const had = Q(nat.badge, "frame") || [0, 0, 0, 0];
         if (Math.abs(had[0] - want[0]) > 0.5 || Math.abs(had[2] - want[2]) > 0.5) Q(nat.badge, "setFrame:", want);
     }
@@ -889,6 +986,7 @@ function natAvApply(g, n) {
     if (a.av) {
         if (!same(a.av, nat.av)) { natAvSet(a.av); Q(nat.lead, "setImage:", m === 3 ? nat.avB : nat.avS); }
         nat.avRound = a.round;
+        nat.avView = a.view;
         natLeadLayout(m, false);
         if (nat.badge) { Q(nat.badge, "setImage:", a.badge || nat.iconS); Q(nat.badge, "setHidden:", false); }
         say(`图标: 群头像, 角标 ${a.badge ? "系统原图" : "应用图标"} (第 ${n + 1} 次)`);
@@ -1154,7 +1252,7 @@ function natPresent(icon, trailT, trailC, primT, secT, hold, own, bid, tag) {
     if (!asr) return false;
     Object.assign(nat, {
         el, assert: asr, owner: own, bid: tapBid, trail, lead, iconS: iS, iconB: iB, trailText: tt, trailC: tc, lastMode: -1,
-        badge: null, av: a.av, avS, avB, avRound: a.round, openAt: t, lastAt: t, retries: 0,
+        badge: null, av: a.av, avS, avB, avRound: a.round, avView: a.view, openAt: t, lastAt: t, retries: 0,
         alert: null, alertBlk: null, alertAssert: null, holdUntil: t + hold,
         keep: { cp, ident, lead, trail, mini, prim, sec },
     });
