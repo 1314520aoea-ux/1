@@ -15,7 +15,7 @@
 | 插件 | 版本 | 注入位置 | 功能 |
 |---|---|---|---|
 | WeChat Lite | 2.7 | Apps → 微信（com.tencent.xin） | 消息防撤回（拦截后插入提示，点击跳回原消息）、朋友圈广告、小程序开屏广告、消息页顶部横幅按钮 |
-| 灵动岛通知（Notisland） | 1.16 | 系统（SpringBoard） | 通知显示在灵动岛：左侧图标、右侧名称，展开显示标题和正文；点击打开通知，长按弹出带微信操作的长按卡片（可直接回复）；可设显示时长 2–30 秒、字号、图标尺寸、颜色；通透 Liquid Glass（底色浓度可调，0 = 纯玻璃）、文字随背景明暗自适应、**只在灵动岛胶囊内下雪**（密度与下落速度可调）、**Siri 玻璃球光晕**（独立开关 + 辉光范围可调）。1.16 修掉「改设置 / 点测试就崩」（SpringBoard 在 `setFillColor:` 里挂掉） |
+| 灵动岛通知（Notisland） | 1.17 | 系统（SpringBoard） | **液态玻璃横幅**：通知来时灵动岛向下展开成一条圆角横幅，半透明毛玻璃 + 边缘高光 + 一圈光晕（不是纯黑底），图标/标题/正文完整、长消息多行不截断，高度随消息长短自适应，多条排队不互相覆盖，点按打开 App、上滑提前收起，深浅色都跟系统走；标题/正文各带左右上下偏移（默认 0 不调整）。也可以只用灵动岛：左侧图标右侧名称、展开显示标题正文，通透 Liquid Glass（底色浓度可调）、文字随背景明暗自适应、**只在胶囊内下雪**（密度与速度可调）、**Siri 玻璃球光晕**。1.17 修「雪停在半空」「连续通知只有第一条下雪」 |
 | 120Hz 高刷（实验） | 1.8 | 系统（SpringBoard） | 实验性，不推荐使用：只让新打开的 App 请求 120Hz（进程环境注入 `CA_FORCE_120HZ=1`，注入后读回确认并写日志带 App 名，同一 App 4 秒内重复注入合并成一条日志；另有 `FBApplicationProcess` 调试环境备用注入），主屏幕保持系统默认；不带帧率显示 |
 | 120Hz 检测 | 1.5 | Apps → 酷安（com.coolapk.app） | 在酷安 App 里检查 `CA_FORCE_120HZ` 环境变量，并数真实滚动/布局/绘制/事务回调的频率判断 App 内是否真的跑 120；静止也报数（`停止`/`等待回调`），启动先给结论（日志关键字 `[120Hz检测]`）；jinsb 不能注入系统自带的设置，所以放在第三方 App |
 
@@ -58,6 +58,17 @@
   2) **修法**：新增 `inkCache` / `ink()` / `inkCg()` —— 同一种颜色只建一次，`UIColor` 与它的 `CGColor` 一起长期留着（本地 proxy 活着就给远端对象压着一份引用）。雪的颜色、遮罩的白色、玻璃描边色、玻璃球 22 层颜色全部改走这条路径；`snowPaths` 只缓存 `UIBezierPath`，`CGPath` 现取现用（这正是 1.14 一直没出事的写法）。
   3) 顺手优化：雪点补了 `shadowPath`，render server 不必每帧从 alpha 通道反推形状，一百多片一起飘也不拖慢 SpringBoard。
   4) 测试新增 8 项「颜色/路径生命周期」回归（`G1`–`G4`）：断言一百片雪共用同一颗 `CGColor`、填充与柔光用同一个实例、`CGPath` 每个雪点都拿得到、22 层球色各持一份。用 1.14 的旧文件跑这组断言会失败（11 片雪拿到 11 个互不相同的临时 `CGColor`），说明它抓得住这个 bug 的形态。
+
+- 1.17（真机 1.16 三条反馈 + 一个新需求）：
+  1) **雪停在灵动岛「半空」而不是真底部**：`snowStart()` 是在元素**刚注册**时调的，那会儿系统还在 idle/紧凑档，`snowBox()` 量到的盒子只有 18–37pt 高；可元素随后会长到 ~96pt。积雪落点按当时的矮盒子算，就停在胶囊中间那条线上。现在 `snowBox()` 额外给出 `fullH`（这条通知完全展开时的高度，按字号与正文行数估，下限取机型基准 96pt），积雪落点与遮罩都按 `fullH` 铺 —— 雪一直落到真底部。
+  2) **连续通知只有第一条下雪**：上一条还没收起时元素是**被复用**的，走的是 `natUpdate()`，那里只换文本与图标，没有再走 `natPresent()` 尾部那几行 `after(0.08, snowStart(g))` / `orbShow(g)`；同时 `snowStop()` 会给雪花窗口留一条 `fillMode=forwards` 的 `opacity 0` 动画，下一场雪即使生成出来也是全透明。现在 `natUpdate()` 里调 `snowRestart(g)` + `orbShow(g)`，`snowStart()` 先 `removeAnimationForKey:"fade"` 并把窗口 alpha 拉回 1。
+  3) **液态玻璃横幅**（`bannerMode`，默认关，独立开关）：不复用系统元素的长高（SpringBoard 的布局规格卡在 ~96pt，塞不下多行长消息），而是自建一个 `UIWindow`（`windowLevel` = Aperture + 2，透明、不吃触摸），画在灵动岛下方 10pt。卡片由四层叠成：`UIGlassEffect(clear)`（取不到则退 `UIBlurEffect` 薄材质）→ 随深浅色变化的 scrim（深色黑 0.26 / 浅色白 0.30）→ 比卡片大 1pt 的圆角 glow 层（`shadowColor/shadowRadius` 做外发光）→ 0.8pt 边缘高光。系统元素照旧建（点击、长按、锁屏都靠它），只是被 `stockHide()` 收起来。
+  4) **高度随消息自适应**：`vbnMeasure()` 用一把离屏 `UILabel` 当量尺（`textRectForBounds:limitedToNumberOfLines:`），按真实字号与可用宽度折行算出正文高度，最多 6 行；圆角跟着高度走（矮的是胶囊、高的是卡片）。这里踩到一个真 bug：**JS 字符串是原始值，没有 `.call`，直接 `Q(body, "boundingRectWithSize:…")` 在真机上必然抛异常**，高度于是永远取默认值 —— 长消息和短消息一样高。
+  5) **弹性动画与手势**：桥接层不接受把 JS 函数当 block 传过去（`from_js()` 对 `@?` 直接返回 NO），所以动画一律用 `CASpringAnimation`（`transform.scale.y` 0.62→1、`transform.translation.y`、`opacity`），收起用 `CABasicAnimation` + `fillMode=forwards`；上滑收起不用 `UISwipeGestureRecognizer`，改为 hook `SAUIElementView` 的 `touchesBegan:withEvent:` / `touchesMoved:withEvent:`，向上超过 18pt 就提前收回。
+  6) **排队不互相覆盖**：`vbnPush()` 有当前这条就进队列（上限 5 条，超了丢最老的），`vbnNext()` 收起时才开始下一条，中间留 0.12 秒。
+  7) **标题 / 正文偏移**：`offTX` / `offTY` / `offBX` / `offBY`（-30~30 / -12~12，默认 0 = 不调整）。左右改这一块的 x 并收窄宽度（向右挪过头就变窄，不裁字）；上下直接平移，卡片高度已在 `vbnMeasure()` 里按偏移算过。正文的竖向位移 = 标题偏移 + 正文自身偏移，所以标题往下挪时正文不会撞上来。
+  8) **横幅停留时长**：`bannerHold`（2–15 秒，默认 5）与灵动岛的 `hold` 分开。之前代码取的是 `cfg.hold`，这一项白设了。
+  9) **jinsb 2.7.0 适配**：脚本 155 KB（2.7.0 起 192 KB 以上也能持久运行），只用 iOS 27.0–27.0.1 上都存在的公开 API（`UIGlassEffect`、`UIBlurEffect`、`CASpringAnimation`、`UILabel` 排版方法），取不到就逐级退回，不做版本探测。
 - 1.14（真机 1.13 视频：玻璃偏毛玻璃、收回一瞬间又变纯黑；另加下雪）：
   1) **通透**：1.13 只用了 `UIGlassEffectStyleRegular`(0)，那是偏磨砂的一档。1.14 先试 `style 1`（clear：几乎不散射、只留薄折射，就是系统那种「看得到壁纸但有一层玻璃」的观感），取不到才退回 0，日志里标 `已插入(通透)` / `已插入(标准)`。
   2) **不再染两遍**：1.12/1.13 把底色层（黑 0.45）同时写进 `effect.tintColor`，玻璃被染两遍，叠出来就是毛玻璃。1.14 里底色只由独立的 scrim 视图负责，`tintColor` 不再设置；浓度改成设置项「玻璃底色浓度」(`glassShade`，默认 35%，0 = 完全不要底色，纯玻璃)。clear 档再补一道 0.75pt 半透明白描边当高光边（系统 Liquid Glass 边缘有亮线，没有它看着就是糊的）。
