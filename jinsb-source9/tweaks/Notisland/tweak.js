@@ -58,7 +58,23 @@
 //      元素收起时没有摘掉；下一个元素又新建一个，旧的就留在原地（截图上那个浮在右下角的微信图标）。1.13 在
 //      nativeHide 里把它 removeFromSuperview，并在 next element 之前清空；角标尺寸也做了上限保护，providedView
 //      一旦被撑大就不按 bounds 摆，改用图标自己的边长。
-const VERSION = "1.13";
+// 1.14（1.13 真机视频：玻璃偏「毛玻璃」、收起的一瞬间又变纯黑）：
+//   1) 通透：1.13 只用了 UIGlassEffectStyleRegular(0)，那是偏磨砂的一档。iOS 26 还有 clear(1)：几乎不散射、
+//      只留一层薄折射，正是系统那种「看得到壁纸、但有一层玻璃」的观感。1.14 先试 style 1，取不到才退回 0。
+//      同时不再给 effect 设 tintColor —— 1.12/1.13 把底色层（黑 0.45）也写进 tintColor，玻璃被染两遍，叠出来
+//      就是毛玻璃。底色层只留独立的 UIView 一层，浓度改成可调（glassShade，默认 35%）。再给玻璃加 0.75pt 的
+//      半透明白描边当高光边（系统的 Liquid Glass 边缘有一道亮线，没有它玻璃看着就是一块糊的）。
+//   2) 收起变黑：nativeHide 里原来立刻 glassRestore()——玻璃撤掉、黑胶囊底色还原、窗口 isOpaque 改回 YES，
+//      可系统的收起动画还要 0.4 秒左右（412x96 -> 125x37 -> idle）。这段动画显示的就是还原后的纯黑胶囊。
+//      1.14 改成 glassCollapse()：收起动画期间玻璃与底色层留着，按胶囊的新 bounds 缩小、圆角跟着收到 min(r, h/2)，
+//      0.46 秒后（动画结束）才还原；期间又来了新通知就跳过还原（gen 变了）。
+//   3) 下雪花（snow，默认开）：来通知时从屏幕顶往下落雪，落到灵动岛顶上的一批停在那里（积雪），通知结束就停。
+//      不用每帧改坐标（脚本的每条消息都要过一次 SpringBoard 主线程，逐帧 setPosition 会卡），改成
+//      CAShapeLayer + 一次性 Core Animation 关键帧：下落用 position 的 keyframe（无限循环），自转用
+//      transform.rotation.z 的 basic animation，之后全部由 render server 按 120Hz 自己插值，脚本零开销。
+//      雪花是六分支的细线（不是圆点），尺寸 4.5-11pt、线宽 0.5-1.3、透明度 0.3-0.9、下落 5-10 秒，逐片随机，
+//      所以看着有远近和大小；粒子一个个错开生成（不是一次堆 20 个），落下来的节奏才不齐。
+const VERSION = "1.14";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -108,7 +124,8 @@ function app() { return Q(K("UIApplication"), "sharedApplication"); }
 
 // ---------------------------------------------------------------- settings
 const DEF = { nativeBig: true, hold: 4, natTitle: 14, natBody: 13, natIcon: 20, natIconBig: 30,
-              natTitleColor: "", natBodyColor: "", natNameColor: "", nowText: "now", test: false, adaptText: true, glassBg: true };
+              natTitleColor: "", natBodyColor: "", natNameColor: "", nowText: "now", test: false, adaptText: true, glassBg: true,
+              glassShade: 35, snow: true, snowRate: 18 };
 const cfg = {};
 function P(k) { const v = pref(k); return v === undefined || v === null ? DEF[k] : v; }
 function num(k, lo, hi) { const v = Number(P(k)); return Math.max(lo, Math.min(hi, isFinite(v) ? v : DEF[k])); }
@@ -136,8 +153,12 @@ function loadSettings() {
     cfg.nameC = hexColor(P("natNameColor"));
     cfg.adapt = P("adaptText") !== false;
     cfg.glass = P("glassBg") !== false;
+    cfg.shade = num("glassShade", 0, 80) / 100;         // 底色层浓度（0 = 不要底色，纯玻璃）
+    cfg.snow = P("snow") !== false;
+    cfg.snowN = num("snowRate", 6, 40);
     cfg.nowText = String(P("nowText") || "").trim() || DEF.nowText;
-    say(`设置:${cfg.big ? " 展开为大号," : ""} 文字自适应 ${cfg.adapt ? "开" : "关"}, 玻璃背景 ${cfg.glass ? "开" : "关"}, 显示 ${cfg.hold} 秒, 标题 ${cfg.titleSz}, 正文 ${cfg.bodySz}, ` +
+    say(`设置:${cfg.big ? " 展开为大号," : ""} 文字自适应 ${cfg.adapt ? "开" : "关"}, 玻璃背景 ${cfg.glass ? "开" : "关"}${cfg.glass ? `(底色 ${f0(cfg.shade * 100)}%)` : ""}, ` +
+        `雪花 ${cfg.snow ? "开 " + cfg.snowN + " 片/秒" : "关"}, 显示 ${cfg.hold} 秒, 标题 ${cfg.titleSz}, 正文 ${cfg.bodySz}, ` +
         `图标 ${cfg.szS} / ${cfg.szB}, 名称颜色 ${cfg.nameC ? "固定" : "取图标主色"}`);
 }
 const scale = device.scale || 3;
@@ -449,13 +470,14 @@ function natAlertOff(why) {
 }
 function nativeHide(why) {
     const a = nat.assert, el = nat.el;
-    glassRestore();
+    snowStop(why);                         // 1.14：雪花随通知结束而停
     natBadgeDrop();                        // 角标是插件加的，不能留在系统的 leading 视图上
     natAlertOff(why);
     nat.assert = nat.owner = nat.bid = nat.host = null;
     nat.gen++;
-    if (!a) return;
+    if (!a) { glassRestore(); return; }    // 本来就没有元素：不用等动画
     nat.goneAt = now();
+    glassCollapse(nat.gen);                // 1.14：收起动画期间先留着玻璃，0.46 秒后才还原底色
     Q(a, "invalidateWithReason:", why);
     say(`元素已移除 (${why}, 已显示 ${f1(nat.goneAt - nat.openAt)} 秒)`);
     after(1.5, () => { if (nat.el === el && !nat.assert) { nat.el = null; nat.keep = null; } });
@@ -615,7 +637,8 @@ function adaptColors(force) {
 //             UIImageView 427x311
 //       _SBSystemApertureContentBorderView 412x96
 // 黑色来自容器链路里不透明的底色/图层底色（以及灵动岛窗口本身的不透明底）。所以整棵子树按底色清：
-const glassState = { applied: null, scrim: null, scrimKey: "", effect: null, dumped: false, tried: 0, last: "", bg: [], lbg: [], hid: [], op: [] };
+const glassState = { applied: null, scrim: null, scrimKey: "", edge: null, effect: null, style: -1, dumped: false, tried: 0, last: "",
+                     bg: [], lbg: [], hid: [], op: [], restoreAt: 0 };
 function shortColor(c) { try { const s = String(c); return s.length > 44 ? s.slice(0, 44) : s; } catch (e) { return "?"; } }
 function isClearColor(c) {
     if (!c) return true;
@@ -705,13 +728,27 @@ function glassRound(v, radius) {
         Q(v, "setClipsToBounds:", r > 0);
     } catch (e) {}
 }
+// 玻璃视图：1.14 起先试 clear 档（style 1，几乎不散射，只留薄折射），取不到才用 regular(0)。
+// 不再给 effect 设 tintColor：底色由独立的 scrim 视图负责，玻璃自己染色会变成「毛玻璃」。
+function makeGlassEffect() {
+    const G = K("UIGlassEffect");
+    if (!G) return null;
+    // style: 1 = clear（通透）, 0 = regular（磨砂）。两个都试，取到哪个记哪个
+    for (const st of [1, 0]) {
+        const e = T(G, "effectWithStyle:", st);
+        if (e !== FAIL && e) { glassState.style = st; return e; }
+    }
+    const e2 = T(M(M(G, "alloc"), "init"), "self");
+    if (e2 !== FAIL && e2) { glassState.style = -1; return e2; }
+    const e3 = M(M(G, "alloc"), "init");
+    if (e3) glassState.style = -1;
+    return e3 || null;
+}
 function makeGlassView(frame, radius) {
     try {
-        const G = K("UIGlassEffect"), VE = K("UIVisualEffectView");
-        if (!G || !VE) return null;
-        let eff = T(G, "effectWithStyle:", 0);
-        if (eff === FAIL || !eff) eff = T(M(M(G, "alloc"), "init"), "self");
-        if (eff === FAIL || !eff) eff = M(M(G, "alloc"), "init");
+        const VE = K("UIVisualEffectView");
+        if (!K("UIGlassEffect") || !VE) return null;
+        const eff = makeGlassEffect();
         if (!eff) return null;
         const v = M(M(VE, "alloc"), "initWithEffect:", eff);
         if (!v) return null;
@@ -722,6 +759,22 @@ function makeGlassView(frame, radius) {
         glassRound(v, radius);
         return v;
     } catch (e) { return null; }
+}
+// 玻璃边缘的一道亮线：系统的 Liquid Glass 边缘有高光，没有它整块玻璃看着就是糊的
+function glassEdgeColor() {
+    return Q(white(), "colorWithAlphaComponent:", 0.28);
+}
+function applyGlassEdge(v, radius) {
+    if (!v) return;
+    try {
+        const l = Q(v, "layer");
+        if (!l) return;
+        Q(l, "setBorderWidth:", 0.75);
+        Q(l, "setBorderColor:", Q(glassEdgeColor(), "CGColor"));
+        Q(l, "setCornerRadius:", radius > 0 ? radius : 0);
+        Q(l, "setMasksToBounds:", radius > 0);
+        Q(v, "setClipsToBounds:", radius > 0);
+    } catch (e) {}
 }
 function hideCurtains(v, d, hit) {
     if (!v || d > 9) return;
@@ -743,21 +796,23 @@ function textIsDark() {
     return cfg.adapt && adaptState.dark === true;
 }
 function glassScrimLight() { return textIsDark(); }
+// 底色层浓度由设置 glassShade 决定（默认 35%）。原来是写死的 0.45 / 0.62，颜色压得太重，玻璃看起来就是磨砂。
+// 0 就是完全不要底色（只有玻璃），文字能不能看清由文字自适应负责。
 function glassScrimColor() {
-    return glassScrimLight() ? Q(white(), "colorWithAlphaComponent:", 0.62) : black(0.45);
+    const a = cfg.shade;
+    if (!(a > 0.01)) return null;
+    return glassScrimLight() ? Q(white(), "colorWithAlphaComponent:", a) : black(a);
 }
 function glassScrimSay(light) {
     say("玻璃: 底色层 " + (light ? "浅色（配深色字）" : "深色（配浅色字）"));
 }
-// 自适应检测到背景明暗变化时调用：更新底色层和 UIGlassEffect 的 tintColor
+// 自适应检测到背景明暗变化时调用：更新底色层的颜色（1.14 起不再改 effect 的 tintColor）
 function glassTintUpdate() {
     if (!cfg.glass || !glassState.scrim) return;
     const key = glassScrimLight() ? "light" : "dark";
     if (key === glassState.scrimKey) return;
     glassState.scrimKey = key;
-    const c = glassScrimColor();
-    Q(glassState.scrim, "setBackgroundColor:", c);
-    try { if (glassState.effect && has(glassState.effect, "setTintColor:")) Q(glassState.effect, "setTintColor:", c); } catch (e) {}
+    Q(glassState.scrim, "setBackgroundColor:", glassScrimColor());
     glassScrimSay(key === "light");
 }
 function applyGlass(g) {
@@ -826,6 +881,10 @@ function applyGlass(g) {
         glassRound(gv, radius);
     }
     if (gv) {
+        // clear 档本身没有边缘处理就只是一块透明玻璃，补一道高光边；别的档不要边框
+        try { if (glassState.style === 1) applyGlassEdge(gv, radius); else Q(Q(gv, "layer"), "setBorderWidth:", 0); } catch (e) {}
+    }
+    if (gv) {
         let sc = glassState.scrim;
         try { if (sc && !Q(sc, "superview")) sc = null; } catch (e) { sc = null; }
         if (!sc) {
@@ -844,18 +903,17 @@ function applyGlass(g) {
             glassRound(sc, radius);
         }
         if (sc) {
-            const key = glassScrimLight() ? "light" : "dark";
+            const key = (glassScrimLight() ? "light" : "dark") + ":" + f2(cfg.shade);
             if (glassState.scrimKey !== key) {
                 glassState.scrimKey = key;
-                const c = glassScrimColor();
-                Q(sc, "setBackgroundColor:", c);
-                try { if (glassState.effect && has(glassState.effect, "setTintColor:")) Q(glassState.effect, "setTintColor:", c); } catch (e) {}
-                glassScrimSay(key === "light");
+                Q(sc, "setBackgroundColor:", glassScrimColor());   // 1.14: 不再把底色写进 effect.tintColor
+                glassScrimSay(key.startsWith("light"));
             }
         }
     }
     const summary = "清底 " + cleared + " 图层底 " + layerN + " 隐藏 " + hid + " 窗口 " + opaqueN +
-        " 玻璃 " + (gv ? "已插入" : "无") + " " + f0(b[2]) + "x" + f0(b[3]) + " 圆角 " + f1(radius);
+        " 玻璃 " + (gv ? "已插入" + (glassState.style === 1 ? "(通透)" : glassState.style === 0 ? "(标准)" : "") : "无") +
+        " " + f0(b[2]) + "x" + f0(b[3]) + " 圆角 " + f1(radius) + " 底色 " + f0(cfg.shade * 100) + "%";
     if (summary !== glassState.last) {
         glassState.last = summary;
         say("玻璃: " + summary + (notes.length ? " [" + notes.slice(0, 8).join("; ") + "]" : "") + (gv ? "" : "（UIGlassEffect / UIVisualEffectView 不可用）"));
@@ -863,6 +921,8 @@ function applyGlass(g) {
 }
 // 元素收起：把清掉的底色、隐藏的视图、窗口不透明改回去，并移除玻璃视图
 function glassRestore() {
+    glassState.restoreAt = 0;
+    snowStop("元素收起");
     if (glassState.scrim) { try { Q(glassState.scrim, "removeFromSuperview"); } catch (e) {} glassState.scrim = null; glassState.scrimKey = ""; }
     glassState.effect = null;
     if (glassState.applied) { try { Q(glassState.applied, "removeFromSuperview"); } catch (e) {} glassState.applied = null; }
@@ -871,6 +931,264 @@ function glassRestore() {
     for (const r of glassState.hid) { try { Q(r.v, "setHidden:", !!r.h); } catch (e) {} }
     for (const r of glassState.op) { try { Q(r.v, "setOpaque:", !!r.o); } catch (e) {} }
     glassState.bg = []; glassState.lbg = []; glassState.hid = []; glassState.op = []; glassState.last = "";
+}
+// 1.14：元素收起时系统还要放 0.4 秒左右的收起动画（412x96 -> 125x37 -> idle）。这一段如果立刻还原底色，
+// 动画里的就是那块纯黑胶囊（用户看到的「收回去的一瞬间又变黑」）。所以收起时先只把玻璃与底色层跟着缩到新
+// bounds（圆角收到 min(r, h/2)），等动画结束再真正还原。期间又来新通知（gen 变了）就不还原，直接接着用。
+const COLLAPSE_S = 0.46;
+function glassShrink(v, b) {
+    if (!v) return;
+    const h = b[3] > 1 ? b[3] : 0;
+    const r = Math.min(h / 2, h > 0 ? h / 2 : 0);
+    try {
+        Q(v, "setFrame:", [0, 0, b[2], b[3]]);
+        glassRound(v, r);
+        if (glassState.style === 1) applyGlassEdge(v, r); else Q(Q(v, "layer"), "setBorderWidth:", 0);
+    } catch (e) {}
+}
+function glassCollapse(gen) {
+    if (!cfg.glass || !glassState.applied) { glassRestore(); return; }
+    if (!findIsland()) { glassRestore(); return; }
+    const b = Q(islandView, "bounds") || [0, 0, 0, 0];
+    glassShrink(glassState.applied, b);
+    glassShrink(glassState.scrim, b);
+    glassState.restoreAt = now();
+    say(`玻璃: 收起动画中保持玻璃 ${f0(b[2])}x${f0(b[3])}，${f1(COLLAPSE_S)} 秒后还原底色`);
+    after(COLLAPSE_S, () => {
+        if (gen !== nat.gen) return;                 // 期间来了新通知：玻璃留给它用
+        glassRestore();
+        say("玻璃: 收起动画结束，底色已还原");
+    });
+}
+
+// ---------------------------------------------------------------- 雪花（1.14）
+// 关键：每一片只发几条消息（建 layer、给 path、加 CA 动画），之后全部由 render server 按屏幕刷新率自己插值。
+// 脚本的每条消息都要过一趟 SpringBoard 主线程（约 1 ms），所以这里一帧都不改坐标 —— 逐帧 setPosition 会把
+// 灵动岛的展开动画直接拖卡。下落轨迹用 CAKeyframeAnimation 的 4 个点（带横向摆动），自转用
+// transform.rotation.z 的 basic animation，都无限循环。
+const snowState = { win: null, view: null, gen: 0, layers: [], paths: null, batchAt: 0 };
+
+function snowColor(a) { return Q(white(), "colorWithAlphaComponent:", a); }
+// 以 (size/2, size/2) 为中心：0 = 小圆点（远处的雪），1 = 三条直径（六角星），2 = 六条半径（大雪花）
+function snowPath(shape, size) {
+    const key = shape + ":" + f1(size);
+    if (snowState.paths && snowState.paths[key]) return snowState.paths[key];
+    const P = K("UIBezierPath");
+    if (!P) return null;
+    const c = size / 2;
+    let bp = null;
+    if (shape === 0) {
+        bp = Q(P, "bezierPathWithOvalInRect:", [c - size * 0.26, c - size * 0.26, size * 0.52, size * 0.52]);
+    } else {
+        bp = Q(P, "bezierPath");
+        if (!bp) return null;
+        const r = c * 0.94, arms = shape === 1 ? 3 : 6;
+        for (let i = 0; i < arms; i++) {
+            const a = (Math.PI * 2 * i) / arms - Math.PI / 2;
+            Q(bp, "moveToPoint:", [c, c]);
+            Q(bp, "addLineToPoint:", [c + Math.cos(a) * r, c + Math.sin(a) * r]);
+        }
+    }
+    if (!bp) return null;
+    if (!snowState.paths) snowState.paths = {};
+    snowState.paths[key] = bp;
+    return bp;
+}
+function snowLayer(shape, size, alpha) {
+    const L = K("CAShapeLayer");
+    if (!L) return null;
+    const l = M(M(L, "alloc"), "init");
+    if (!l) return null;
+    const bp = snowPath(shape, size);
+    if (!bp) return null;
+    const path = Q(bp, "CGPath");
+    Q(l, "setBounds:", [0, 0, size, size]);
+    Q(l, "setAnchorPoint:", [0.5, 0.5]);
+    Q(l, "setPath:", path);
+    Q(l, "setContentsScale:", scale);
+    Q(l, "setOpacity:", alpha);
+    if (shape === 0) {
+        Q(l, "setFillColor:", Q(snowColor(1), "CGColor"));
+        Q(l, "setStrokeColor:", null);
+    } else {
+        Q(l, "setFillColor:", null);
+        Q(l, "setStrokeColor:", Q(snowColor(1), "CGColor"));
+        Q(l, "setLineWidth:", Math.max(0.5, size * 0.085));
+        Q(l, "setLineCap:", "round");
+        Q(l, "setLineJoin:", "round");
+    }
+    return l;
+}
+// 下落：4 个点的折线（带横向摆动），halt 为真时落到头就停住不动（积雪）
+function snowFall(l, pts, dur, spin, halt) {
+    const A = K("CABasicAnimation"), KF = K("CAKeyframeAnimation"), NSV = K("NSValue"), TF = K("CAMediaTimingFunction");
+    if (!KF || !NSV) return false;
+    const vals = [];
+    for (const p of pts) { const v = Q(NSV, "valueWithCGPoint:", p); if (v) vals.push(v); }
+    if (vals.length < 2) return false;
+    const kf = Q(KF, "animationWithKeyPath:", "position");
+    if (!kf) return false;
+    Q(kf, "setValues:", vals);
+    Q(kf, "setKeyTimes:", vals.map((_, i) => i / (vals.length - 1)));
+    Q(kf, "setDuration:", dur);
+    if (TF) Q(kf, "setTimingFunction:", Q(TF, "functionWithName:", "linear"));
+    if (halt) { Q(kf, "setRemovedOnCompletion:", false); Q(kf, "setFillMode:", "forwards"); }
+    else Q(kf, "setRepeatCount:", 1e9);
+    Q(l, "addAnimation:forKey:", kf, "fall");
+    if (spin && A) {
+        const rot = Q(A, "animationWithKeyPath:", "transform.rotation.z");
+        if (rot) {
+            Q(rot, "setFromValue:", 0);
+            Q(rot, "setToValue:", spin);
+            Q(rot, "setDuration:", Math.max(1.6, dur * 0.45));
+            if (TF) Q(rot, "setTimingFunction:", Q(TF, "functionWithName:", "linear"));
+            if (halt) { Q(rot, "setRemovedOnCompletion:", false); Q(rot, "setFillMode:", "forwards"); }
+            else Q(rot, "setRepeatCount:", 1e9);
+            Q(l, "addAnimation:forKey:", rot, "spin");
+        }
+    }
+    return true;
+}
+function snowScene() {
+    let scene = null;
+    try {
+        const iw = islandView ? Q(islandView, "window") : null;
+        if (iw) scene = Q(iw, "windowScene");
+        if (!scene) { const m = Q(app(), "windowSceneManager"); if (m) scene = Q(m, "activeDisplayWindowScene"); }
+        if (!scene) for (const w of list(Q(app(), "windows"))) { const s = Q(w, "windowScene"); if (s) { scene = s; break; } }
+    } catch (e) {}
+    return scene;
+}
+// 雪花层的宿主窗口：盖在灵动岛上面（level 取 Aperture 窗口 + 1），不吃触摸
+function snowHost() {
+    if (snowState.view) {
+        try { if (Q(snowState.view, "window")) return snowState.view; } catch (e) {}
+        snowState.view = null; snowState.win = null;
+    }
+    const scene = snowScene();
+    if (!scene) { say("雪花: 没有 windowScene，跳过"); return null; }
+    const W = K("UIWindow"), VC = K("UIViewController");
+    if (!W || !VC) return null;
+    let lvl = 1000;
+    try {
+        for (const w of list(Q(app(), "windows"))) {
+            if (!/Aperture/i.test(cname(w) || "")) continue;
+            const l = Q(w, "windowLevel");
+            if (typeof l === "number" && l > lvl) lvl = l;
+        }
+    } catch (e) {}
+    let win = null;
+    try { win = M(alloc("UIWindow"), "initWithWindowScene:", scene); } catch (e) {}
+    if (!win) { say("雪花: 建窗口失败"); return null; }
+    Q(win, "setWindowLevel:", lvl + 1);
+    Q(win, "setOpaque:", false);
+    Q(win, "setBackgroundColor:", Q(K("UIColor"), "clearColor"));
+    Q(win, "setUserInteractionEnabled:", false);
+    const vc = M(alloc("UIViewController"), "init");
+    if (vc) Q(win, "setRootViewController:", vc);
+    const v = vc ? Q(vc, "view") : null;
+    if (!v) { say("雪花: 没有视图"); return null; }
+    Q(v, "setBackgroundColor:", Q(K("UIColor"), "clearColor"));
+    const b = Q(Q(K("UIScreen"), "mainScreen"), "bounds") || [0, 0, device.width || 440, device.height || 956];
+    Q(v, "setFrame:", b);
+    Q(Q(v, "layer"), "setMasksToBounds:", false);
+    Q(win, "setHidden:", false);
+    snowState.win = win;
+    snowState.view = v;
+    say(`雪花: 窗口已建 ${f0(b[2])}x${f0(b[3])} 层级 ${f0(lvl + 1)}`);
+    return v;
+}
+// 一片雪花：随机形状、大小、透明度、落点、耗时
+function snowOne(host, islandTop, W, H, halt) {
+    const rnd = Math.random;
+    const big = rnd() < 0.42;
+    const shape = big ? 1 + (rnd() < 0.5 ? 1 : 0) : 0;
+    const size = big ? 8 + rnd() * 6.5 : 3.4 + rnd() * 2.6;
+    const alpha = (big ? 0.55 : 0.32) + rnd() * 0.34;
+    const l = snowLayer(shape, size, Math.min(0.95, alpha));
+    if (!l) return null;
+    const x0 = rnd() * W;
+    const y0 = -size - rnd() * 40;                 // 从屏幕上方一点点进来
+    const drift = (rnd() - 0.5) * 44;              // 整体横向漂移
+    const sway = (rnd() - 0.5) * 26;               // 中途摆动
+    const yEnd = halt ? islandTop + size * 0.35 : H + size + 10;
+    const dist = Math.max(40, yEnd - y0);
+    const speed = 92 + rnd() * 66;                 // pt/s：大片的雪慢一点，看着更近
+    const dur = Math.max(2.2, dist / speed);
+    const pts = [
+        [x0, y0],
+        [x0 + drift * 0.32 + sway, y0 + dist * 0.34],
+        [x0 + drift * 0.70 + sway * 0.6, y0 + dist * 0.68],
+        [x0 + drift, yEnd],
+    ];
+    if (!snowFall(l, pts, dur, (rnd() < 0.55 ? 1 : -1) * (2 + rnd() * 2), halt)) return null;
+    Q(Q(host, "layer"), "addSublayer:", l);
+    snowState.layers.push(l);
+    return l;
+}
+// 分批生成：一次 6 片（每片约 10 条消息），批间留 0.06 秒，灵动岛展开动画期间不会卡
+function snowBatch(g, host, top, W, H, t0, left, haltN) {
+    if (g !== nat.gen) return;
+    const n = Math.min(6, left);
+    for (let i = 0; i < n; i++) {
+        const halt = haltN > 0 && Math.random() < 0.34;
+        if (halt) haltN--;
+        snowOne(host, top, W, H, halt);
+    }
+    if (left > n) after(0.06, () => snowBatch(g, host, top, W, H, t0, left - n, haltN));
+    else say(`雪花: ${snowState.layers.length} 片（${f1(now() - t0)} 秒建完，之后交给系统动画）`);
+}
+function snowStart(g) {
+    if (!cfg.snow) return;
+    if (!nat.assert) return;
+    if (snowState.gen === g && snowState.layers.length) return;   // 这一条通知已经在下雪了
+    islandRect();
+    const r = islandR;
+    const W = (r && r[2] > 0 ? 0 : 0) + (device.width || 440), H = device.height || 956;
+    // 灵动岛顶部：拿得到就用它，拿不到按 iPhone 的常规位置（水平居中、顶部 11pt）
+    let top = 11, ix0 = W / 2 - 62, ix1 = W / 2 + 62;
+    if (Array.isArray(r) && r[2] > 40 && r[3] > 20) {
+        ix0 = r[0]; ix1 = r[0] + r[2];
+        top = Math.max(4, r[1]);
+    }
+    const host = snowHost();
+    if (!host) return;
+    Q(host, "setAlpha:", 1);
+    try { if (snowState.win) Q(snowState.win, "setHidden:", false); } catch (e) {}
+    snowState.gen = g;
+    const total = cfg.snowN;
+    say(`雪花: 开始 ${total} 片（灵动岛顶部 y=${f0(top)}，水平 ${f0(ix0)}-${f0(ix1)}）`);
+    snowBatch(g, host, top, W, H, now(), total, Math.max(2, Math.round(total * 0.3)));
+}
+function snowStop(why) {
+    const st = snowState;
+    if (!st || !st.view) return;
+    const ls = st.layers || [];
+    st.layers = [];
+    st.gen = 0;
+    st.paths = null;
+    if (!ls.length) { try { if (st.win) Q(st.win, "setHidden:", true); } catch (e) {} return; }
+    say(`雪花: 停止（${why}，${ls.length} 片淡出）`);
+    // 淡出用 CA 动画（0.4 秒），DOM 那边自己在屏幕上跑完，脚本不等
+    try {
+        const A = K("CABasicAnimation"), v = st.view;
+        const fade = A ? Q(A, "animationWithKeyPath:", "opacity") : null;
+        if (fade) {
+            Q(fade, "setFromValue:", 1);
+            Q(fade, "setToValue:", 0);
+            Q(fade, "setDuration:", 0.4);
+            Q(fade, "setRemovedOnCompletion:", false);
+            Q(fade, "setFillMode:", "forwards");
+            Q(Q(v, "layer"), "addAnimation:forKey:", fade, "fade");
+        }
+    } catch (e) {}
+    after(0.5, () => {
+        if (snowState.layers.length) return;                    // 期间又开了新的一场
+        for (const l of ls) { try { Q(l, "removeFromSuperlayer"); } catch (e) {} }
+        try { Q(snowState.view, "setAlpha:", 1); } catch (e) {}
+        try { Q(Q(snowState.view, "layer"), "removeAnimationForKey:", "fade"); } catch (e) {}
+        try { if (snowState.win) Q(snowState.win, "setHidden:", true); } catch (e) {}
+    });
 }
 
 // ---------------------------------------------------------------- the picture
@@ -1263,6 +1581,7 @@ function natPresent(icon, trailT, trailC, primT, secT, hold, own, bid, tag) {
     natAvApply(g, 0);
     if (cfg.adapt) after(0.25, () => { if (g === nat.gen && nat.assert) adaptColors(true); });
     if (cfg.glass) after(0.15, () => { if (g === nat.gen && nat.assert) applyGlass(g); });
+    if (cfg.snow) after(0.08, () => { if (g === nat.gen && nat.assert) snowStart(g); });
     if (startBig) natAlertLarge(g, 0);
     after(hold, () => natHoldEnd(g, 0));
     return true;

@@ -1,10 +1,10 @@
 {
  "id": "com.yangjiii.island",
  "name": "灵动岛通知",
- "version": "1.13",
+ "version": "1.14",
  "author": "YangJiiii（汉化修复：自殺劝阻接线员 https://t.me/Cc_12578）",
  "section": "System",
- "description": "通知显示在灵动岛：图标、名称、标题和正文，点击打开通知",
+ "description": "通知显示在灵动岛：图标、名称、标题和正文，点击打开通知；通透 Liquid Glass、来通知时下雪",
  "prefs": [
   {
    "key": "nativeBig",
@@ -86,6 +86,15 @@
    "title": "Liquid Glass 背景（实验）",
    "kind": "switch",
    "default": true
+  },
+  {
+   "key": "glassShade",
+   "title": "玻璃底色浓度（%）",
+   "kind": "slider",
+   "default": 35,
+   "min": 0,
+   "max": 80,
+   "step": 5
   },
   {
    "kind": "note",
