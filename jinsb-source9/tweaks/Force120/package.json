@@ -1,28 +1,16 @@
 {
  "id": "com.ningyan.force120",
  "name": "120Hz 高刷",
- "version": "1.3",
+ "version": "1.4",
  "author": "自殺劝阻接线员 (https://t.me/Cc_12578)",
  "section": "System",
- "description": "滚动与动画时请求 120Hz，并显示实时帧率",
+ "description": "新打开的 App 请求 120Hz，并显示实时帧率",
  "prefs": [
   {
    "key": "apps",
    "title": "App 内 120Hz",
    "kind": "switch",
    "default": true
-  },
-  {
-   "key": "home",
-   "title": "主屏幕 120Hz",
-   "kind": "switch",
-   "default": false
-  },
-  {
-   "key": "panel",
-   "title": "强制面板 120Hz（实验，耗电）",
-   "kind": "switch",
-   "default": false
   },
   {
    "key": "fps",
@@ -32,7 +20,7 @@
   },
   {
    "kind": "note",
-   "title": "App 内 120Hz 对新打开的 App 生效，请先关掉已打开的 App 再打开"
+   "title": "App 内 120Hz 对新打开的 App 生效，请先关掉已打开的 App 再打开；主屏幕受系统限制（iOS 27 限 80Hz），脚本改不了"
   }
  ]
 }
