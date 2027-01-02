@@ -89,7 +89,19 @@
 //      里面铺 22 层同心圆环（白 -> 青 -> 紫，每层都极淡，叠起来中心约 0.68），各层带不同相位的呼吸。
 //      因为这层在胶囊底下，中心被胶囊盖住，光只从胶囊边缘往外溢 —— 就是「从灵动岛周围开始渐变」。
 //      另配 orbGlow（0-100%，默认 55）控制外扩半径。全部是 CA 层，脚本不逐帧。
-const VERSION = "1.15";
+// 1.16（真机 1.15：改一下设置、点一下「测试」就崩，jinsb 弹「SpringBoard 崩溃了 / 崩溃发生在"灵动岛通知"
+//   调用 "setFillColor:" 时」）：
+//   根因是 CGColor / CGPath 这类「由别的对象拥有」的裸指针被跨消息使用。jinsb 的远端调用对非 alloc/new/copy
+//   的返回值会 CFAutorelease —— `Q(ui,"CGColor")` 拿到的是 UIBezierPath/UIColor 内部指针，可那个 UIColor
+//   一旦被释放，指针就悬空。1.14 里 `setFillColor:` 紧贴 `Q(snowColor(1),"CGColor")`，中间没有别的消息，
+//   所以一直没事；1.15 为了柔光把颜色存成变量 core、又为了缓存把 CGPath 单独存进 snowPaths，指针要跨过
+//   setBounds:/setAnchorPoint:/setPath: 好几条消息（每条都过一次 SpringBoard 主线程，pump 的 autorelease
+//   pool 在那里排空），到 setFillColor: 发出去时颜色已经没了 —— SpringBoard 对着已释放内存 CFRetain，
+//   崩溃就发生在这一条消息里。改设置 / 点测试都会让雪花停掉重开（snowStop -> snowStart），最容易踩上。
+//   1.16 修法：新增 inkCache，凡是活过一条消息的颜色都把 UIColor 与 CGColor 一起留着；雪的 path 缓存
+//   改存 {bp, cg} 整对（bp 活着 CGPath 才有效）；玻璃描边、遮罩、玻璃球的 22 层颜色一并走同一套。
+//   顺手给雪点补了 shadowPath（render server 不必每帧从 alpha 通道反推形状），一百多片一起飘也不拖慢。
+const VERSION = "1.16";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -790,7 +802,8 @@ function applyGlassEdge(v, radius) {
         const l = Q(v, "layer");
         if (!l) return;
         Q(l, "setBorderWidth:", 0.75);
-        Q(l, "setBorderColor:", Q(glassEdgeColor(), "CGColor"));
+        // 1.16：CGColor 由 UIColor 拥有，必须让 UIColor 一起活着（裸指针会被 JSC 回收，见文件头 1.16）
+        Q(l, "setBorderColor:", inkCg("glassEdge", glassEdgeColor));
         Q(l, "setCornerRadius:", radius > 0 ? radius : 0);
         Q(l, "setMasksToBounds:", radius > 0);
         Q(v, "setClipsToBounds:", radius > 0);
@@ -1031,11 +1044,42 @@ function glassCollapse(gen) {
 //   snowStart(g)    按 islandR（展开 412x96 / idle 125x37，都会重新量）铺雪，全部在胶囊内部
 const snowState = { win: null, view: null, mask: null, gen: 0, layers: [], paths: null, rect: null, timer: 0, seq: null };
 
+// 1.16（真机 1.15 崩溃：SpringBoard 在 setFillColor: 里挂掉，见文件头 1.16 段）
+// CGColor / CGPath 都是「跟着某个 Objective-C 对象活」的裸指针：UIColor 一被释放，它的 CGColor 就是野指针；
+// UIBezierPath 一被释放，它的 CGPath 同样是野指针。
+//
+// 而 jinsb 的远端调用（Bridge.m rl_call_from_local）对不属于 alloc/new/copy 家族的返回值会 CFAutorelease，
+// 也就是「这条消息返回的 UIColor / UIBezierPath 是临时的」。1.14 之所以没事，是因为它把
+// `setFillColor:` 紧贴着 `Q(snowColor(1),"CGColor")` 写：中间没有别的消息，指针取出来就当场用掉了。
+// 1.15 为了做柔光把颜色存成变量、又为了缓存把 CGPath 单独存了起来 —— 结果指针跨过了后面几条
+// setBounds:/setAnchorPoint:/setPath:（每条都要过一次 SpringBoard 主线程，pump 的 autorelease pool 会
+// 在那里排空），等到 setFillColor: 真正发出去时，"core" 指向的 UIColor 早已被释放。
+// SpringBoard 于是对着已释放的内存 CFRetain，崩溃就直接发生在我们发的那条 setFillColor: 里。
+//
+// 1.16 起：所有要活过一条消息的颜色 / 路径，都把「拥有者」一起留着（inkCache / snowPaths）。
+// 本地 proxy 只要还活着，就给远端对象压着一份引用，指针就一直有效。
+const inkCache = {};
+// 同 key 的颜色只建一次，UIColor 与它的 CGColor 一起长期持有
+function ink(key, make) {
+    let e = inkCache[key];
+    if (e) return e;
+    let ui = null;
+    try { ui = make(); } catch (e2) { ui = null; }
+    if (!ui) return null;
+    const cg = Q(ui, "CGColor");
+    if (!cg) return null;
+    e = inkCache[key] = { ui, cg };
+    return e;
+}
+function inkCg(key, make) { const e = ink(key, make); return e ? e.cg : null; }
+
 function snowColor(a) { return Q(white(), "colorWithAlphaComponent:", a); }
 // 一颗雪：白色小圆点 + shadow 做柔光（参考图里就是这种"亮一点、边缘糊一点"的点）。
 // iOS 的 CAGradientLayer 只有线性渐变，径向渐变在 iOS 上不可用，所以不用渐变层；
-// CAShapeLayer + shadowColor/shadowRadius 一次建成，模糊由 render server 缓存，后面零开销。
+// CAShapeLayer + shadowPath/shadowRadius 一次建成，模糊由 render server 缓存，后面零开销。
 const snowPaths = {};
+// 只缓存 UIBezierPath 本身；CGPath 每次用之前现取。CGPath 也是 -[UIBezierPath CGPath] 的 autorelease 结果，
+// 存起来跨消息用同样会悬空 —— 现取现用才是安全的（这也是 1.14 一直没出事的原因）。
 function snowPath(size) {
     const key = f1(size);
     if (snowPaths[key]) return snowPaths[key];
@@ -1043,29 +1087,33 @@ function snowPath(size) {
     if (!P) return null;
     const bp = Q(P, "bezierPathWithOvalInRect:", [0, 0, size, size]);
     if (!bp) return null;
-    snowPaths[key] = Q(bp, "CGPath");
-    return snowPaths[key];
+    snowPaths[key] = bp;
+    return bp;
 }
 function snowDot(size, alpha) {
     const L = K("CAShapeLayer");
     if (!L) return null;
     const l = M(M(L, "alloc"), "init");
     if (!l) return null;
-    const path = snowPath(size);
+    const bp = snowPath(size);
+    if (!bp) return null;
+    const path = Q(bp, "CGPath");                          // 紧接着就用，不跨消息
     if (!path) return null;
-    const core = Q(snowColor(0.94), "CGColor");
-    Q(l, "setBounds:", [0, 0, size, size]);
-    Q(l, "setAnchorPoint:", [0.5, 0.5]);
+    const core = inkCg("snow", () => snowColor(0.94));     // 复用一颗长期持有的 CGColor
     Q(l, "setPath:", path);
     Q(l, "setFillColor:", core);
     Q(l, "setStrokeColor:", null);
+    Q(l, "setBounds:", [0, 0, size, size]);
+    Q(l, "setAnchorPoint:", [0.5, 0.5]);
     Q(l, "setContentsScale:", scale);
     Q(l, "setOpacity:", alpha);
-    // 柔光：半径约等于自身直径，亮度跟着尺寸走（大的更亮）
+    // 柔光：半径约等于自身直径，亮度跟着尺寸走（大的更亮）。给了 shadowPath，render server 不必逐帧从
+    // alpha 通道反推形状，一百多片一起飘也不会拖慢 SpringBoard。
     Q(l, "setShadowColor:", core);
     Q(l, "setShadowOpacity:", Math.min(0.9, 0.42 + size * 0.10));
     Q(l, "setShadowRadius:", size * 0.75);
     Q(l, "setShadowOffset:", [0, 0]);
+    Q(l, "setShadowPath:", path);
     return l;
 }
 // 一片雪：随机大小/亮度/横向起点。halt 为真时落到胶囊底部就停住（积雪），否则到点循环重来。
@@ -1181,17 +1229,19 @@ function snowMaskUpdate(host, box) {
     const C = K("CAShapeLayer"), P = K("UIBezierPath");
     if (!C || !P) return;
     const rb = [box.x, box.y, box.w, box.h];
-    const r = Math.min(box.h / 2, Math.max(6, box.h / 2));
+    const r = Math.max(4, box.h / 2);                       // 胶囊：半径就是半高（展开 48、idle 18.5）
     let m = snowState.mask;
     if (!m) {
         m = M(M(C, "alloc"), "init");
         if (!m) return;
-        Q(m, "setFillColor:", Q(white(), "CGColor"));
+        Q(m, "setFillColor:", inkCg("mask", () => white()));  // 白色单例的 CGColor，活到进程结束
         Q(Q(host, "layer"), "setMask:", m);
         snowState.mask = m;
     }
     const bp = Q(P, "bezierPathWithRoundedRect:cornerRadius:", rb, r);
-    if (bp) Q(m, "setPath:", Q(bp, "CGPath"));
+    const cg = bp ? Q(bp, "CGPath") : null;
+    if (cg) Q(m, "setPath:", cg);                            // bp 还在作用域里，CGPath 此刻一定有效
+    snowState.maskPath = bp || snowState.maskPath;           // 留一份拥有者：路径被 CALayer 复制，这里只是双保险
     Q(m, "setFrame:", Q(Q(host, "layer"), "bounds") || [0, 0, rb[2], rb[3]]);
 }
 // 一块可以下雪的区域（就是灵动岛自己的矩形；读不到就按 iPhone 常规位置兜底）
@@ -1346,7 +1396,8 @@ function orbPlace(host) {
         Q(it.l, "setPosition:", [w / 2, h / 2]);
         Q(it.l, "setCornerRadius:", d / 2);
         Q(it.l, "setOpacity:", (0.55 + cfg.orbGlow * 0.75));
-        Q(it.l, "setBackgroundColor:", Q(orbColorAt(t, a), "CGColor"));
+        // 颜色按 t 缓存，UIColor 与它的 CGColor 一起留着（1.16：裸 CGColor 会被 JSC 回收，见文件头）
+        Q(it.l, "setBackgroundColor:", inkCg("orb:" + f2(t) + ":" + f2(a), () => orbColorAt(t, a)));
         // 每层呼吸相位错开：叠起来就是球面在缓缓流动（CA 自己跑，脚本不管）
         try {
             const A = K("CABasicAnimation"), TF = K("CAMediaTimingFunction");

@@ -1,4 +1,4 @@
-// 120Hz 检测（酷安）v1.4 —— jinsb 应用插件（app: com.coolapk.app）
+// 120Hz 检测（酷安）v1.5 —— jinsb 应用插件（app: com.coolapk.app）
 //
 // 确认「App 内 120Hz」是否生效：读进程里的环境变量 CA_FORCE_120HZ，再数 App 里真实的高频回调
 // （滚动、布局、绘制、事务提交）每秒跑多少次——滑动时这些回调就是一帧一次，能不能到 100+ 就是 120 有没有生效。
@@ -20,6 +20,12 @@
 //      - 新增事务通道：+[CATransaction commit]（Core Animation 每帧提交一次，最贴近「帧」的东西）。
 //      - 静止也报：每 2 秒一行，滑完打「停止 · 本次峰值 N/s」，一直没滑就每 10 秒提醒一次「还没回调」。
 //      - 启动时直接给结论：环境 + 屏幕上限都允许 120 时，明说「现在只差滑动时的读数」。
+// 1.5  真机 log(11)：三行结论 + 「已挂计数回调 滚动 6 / 布局 4 / 绘制 1 / 事务 1」都出来了，
+//      但从头到尾**没有一行「最近 N 秒: 滚动 …」**——说明 every(2.0) 的定时器在 App 进程里一次没触发
+//      （jinsb 的 every 是 dispatch_source 定时器，App 进程被挂起/限频时会漏跳），所以补两路兜底：
+//      1) 汇总函数挂到已经确认能触发的滚动/绘制回调上（每秒几十上百次，内部仍按 2 秒节流）；
+//      2) 再挂 every(0.5) 的看门狗，0.5 秒一跳、内部同样 2 秒节流。
+//      三路谁先到都能出「最近 N 秒」那行，并且第一行会写明是不是靠看门狗兜的底。
 //
 // 用法：jinsb → Apps → 酷安 → 打开「120Hz 检测」开关 → Inject → 打开酷安，上下快速滑动，看日志。
 //   * 滑动时 约 100~120/s  -> 注入生效，App 内真的跑 120
@@ -85,6 +91,8 @@ function attach(clsName, sel, key) {
     try {
         hook(clsName, sel, function (self, orig) {
             counts[key]++;
+            // 1.5：顺便在回调最密的通道上驱动汇总（every 在 App 进程里可能不跑，见下面 tick 的注释）
+            if (key !== "layout" || (callbackTicks & 15) === 0) onHotCallback();
             return orig();
         });
         hooked[key]++;
@@ -114,7 +122,7 @@ if (hookedNames.length) say("通道: " + hookedNames.join(" "));
 
 var WINDOW = 2.0;                     // 每 2 秒汇总
 var lastSay = "", lastAt = Date.now();
-var peakMax = 0, everActive = false, idleTicks = 0, stopSaid = false;
+var peakMax = 0, everActive = false, idleTicks = 0, stopSaid = false, ticks = 0;
 
 function verdict(fps) {
     if (fps >= 100) return " -> 120Hz 生效";
@@ -124,7 +132,8 @@ function verdict(fps) {
     return " -> 回调很少，还没真正滑起来";
 }
 
-every(WINDOW, function () {
+function tick() {
+    ticks++;
     var t = Date.now(), dt = (t - lastAt) / 1000;
     if (!(dt > 0.2) || dt > WINDOW * 3) dt = WINDOW;   // 第一轮/时钟跳变：按名义窗口算，不丢样本
     lastAt = t;
@@ -157,4 +166,31 @@ every(WINDOW, function () {
     if (envVal !== "1") say("提示: 环境变量没进到这个进程，注入未生效（先看主插件日志的注入确认行）");
     else if (lowPower) say("提示: 低电量模式会把上限压到 60，关掉低电量再看");
     else if (thermal >= 2) say("提示: 设备在散热降频（热状态 " + thermal + "），冷却后再看");
+}
+// 1.5：原来的 every(2.0) 在 App 进程里一次都没触发（真机 log(11) 从头到尾没有一行「最近 N 秒」），
+// 所以在 every 之外再挂两路兜底，哪一路先到都能汇总：
+//   1) 把汇总函数挂到已经确认能触发的滚动/布局回调上 —— 真机上这些回调每秒几十上百次，顺便按 2 秒节流；
+//   2) 再挂一个 every(0.5) 的看门狗，0.5 秒一跳，内部仍然按 2 秒汇总（就算 every(2.0) 不跑也有别的路）。
+var lastTickAt = Date.now();
+function tickThrottled() {
+    var t = Date.now();
+    if (t < lastTickAt) lastTickAt = t;               // 时钟被回拨 / 首次进入：别让节流卡死
+    if (t - lastTickAt < WINDOW * 1000 - 120) return;
+    lastTickAt = t;
+    try { tick(); } catch (e) { say("汇总出错: " + e); }
+}
+var watchdogSaid = false;
+every(WINDOW, function () { lastTickAt = Date.now(); try { tick(); } catch (e) { say("汇总出错: " + e); } });
+every(0.5, function () {
+    if (!watchdogSaid && ticks === 0) {
+        watchdogSaid = true;
+        say("看门狗: every(2.0) 没被调度，改用 0.5 秒这一路汇总（App 里长周期定时器可能被系统限制）");
+    }
+    tickThrottled();
 });
+// 把汇总挂到回调最密的几个通道上（每个 hook 里已经加了 counts++，这里只补一个轻量节流汇总）
+var callbackTicks = 0;
+function onHotCallback() {
+    callbackTicks++;
+    tickThrottled();
+}
