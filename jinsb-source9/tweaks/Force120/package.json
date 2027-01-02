@@ -1,7 +1,7 @@
 {
  "id": "com.ningyan.force120",
  "name": "120Hz 高刷（实验）",
- "version": "1.6",
+ "version": "1.7",
  "author": "自殺劝阻接线员 (https://t.me/Cc_12578)",
  "section": "System",
  "description": "实验性，不推荐使用：只让新打开的 App 请求 120Hz，主屏幕无效",

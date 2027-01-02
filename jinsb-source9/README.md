@@ -16,7 +16,7 @@
 |---|---|---|---|
 | WeChat Lite | 2.7 | Apps → 微信（com.tencent.xin） | 消息防撤回（拦截后插入提示，点击跳回原消息）、朋友圈广告、小程序开屏广告、消息页顶部横幅按钮 |
 | 灵动岛通知（Notisland） | 1.10 | 系统（SpringBoard） | 通知显示在灵动岛：左侧图标、右侧名称，展开显示标题和正文；点击打开通知，长按弹出带微信操作的长按卡片（可直接回复）；可设显示时长 2–30 秒、字号、图标尺寸、颜色；文字随背景明暗自适应、Liquid Glass 背景（实验）各有独立开关 |
-| 120Hz 高刷（实验） | 1.6 | 系统（SpringBoard） | 实验性，不推荐使用：只让新打开的 App 请求 120Hz（进程环境注入 `CA_FORCE_120HZ=1`，每次注入都写日志带 App 名），主屏幕保持系统默认；不再带帧率显示 |
+| 120Hz 高刷（实验） | 1.7 | 系统（SpringBoard） | 实验性，不推荐使用：只让新打开的 App 请求 120Hz（进程环境注入 `CA_FORCE_120HZ=1`，注入后读回确认，每次注入都写日志带 App 名；另有 `FBApplicationProcess` 调试环境备用注入），主屏幕保持系统默认；不带帧率显示 |
 | 120Hz 检测 | 1.0 | Apps → 设置（com.apple.Preferences） | 在设置 App 里检查 `CA_FORCE_120HZ` 环境变量并测 App 内实际帧率（日志关键字 `[120Hz检测]`） |
 
 ## 使用
@@ -28,9 +28,10 @@
 
 ## 120Hz 高刷说明（实验性，不推荐使用）
 
-- **App 内 120Hz**（默认开）：给之后新打开的 App 的进程环境加上 `CA_FORCE_120HZ=1`（QuartzCore 的调试开关，解除 iOS 27 的 80Hz 限制）。已打开的 App 要关掉重开；日志里有 `App 内 120Hz: 已为即将启动的 <bundle id> 注入 CA_FORCE_120HZ=1` 就是生效了。
+- **App 内 120Hz**（默认开）：给之后新打开的 App 的进程环境加上 `CA_FORCE_120HZ=1`（QuartzCore 的调试开关，解除 iOS 27 的 80Hz 限制）。已打开的 App 要关掉重开；日志里 `App 内 120Hz: 已为即将启动的 <bundle id> 注入 CA_FORCE_120HZ=1 并确认（环境变量 N 项，第 X 次）` 表示环境已写入并读回确认；如果出现 `读回没有它`，说明系统没有保留这次写入，把那一行日志发来。
 - **主屏幕保持系统默认**：iOS 27 把没有 `CA_FORCE_120HZ` 的进程限在 80Hz 以下，SpringBoard 自己要开这个开关得调 C 函数 `CASetDebugOption`，jinsb 脚本调不了；改帧率范围/改面板实测要么弄坏手势要么无效，都已去掉。
 - 1.6：去掉「显示实时帧率」胶囊（它在 SpringBoard 进程里，只反映 SpringBoard 自己的显示链接 48/60/80，看不到 App 内帧率，容易误导）；插件名和简介标注为实验性、不推荐使用。
+- 1.7：注入后读回 `environment` 确认 `CA_FORCE_120HZ=1` 真的写进去了（成功日志带「并确认（环境变量 N 项）」）；环境为 nil 时不再用空字典覆盖，只有确实为 nil 才新建只带该变量的字典；另外挂一个备用 hook `+[FBApplicationProcess _internalDebugEnvironmentVariables]`（FrontBoard 打开 App 时问它要额外调试环境变量，一般在后台线程调用，jinsb 的 hook 只在主线程生效，所以只在主线程被调用到时才生效，日志关键字「调试环境注入」）。
 - 要确认 App 内是否 120：用同源的「120Hz 检测」插件（Apps → 设置 → Inject，日志关键字 `[120Hz检测]`）。
 - 日志关键字：`[120Hz]`。
 
