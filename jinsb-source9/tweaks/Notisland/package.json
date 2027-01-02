@@ -1,10 +1,10 @@
 {
  "id": "com.yangjiii.island",
  "name": "灵动岛通知",
- "version": "1.14",
+ "version": "1.15",
  "author": "YangJiiii（汉化修复：自殺劝阻接线员 https://t.me/Cc_12578）",
  "section": "System",
- "description": "通知显示在灵动岛：图标、名称、标题和正文，点击打开通知；通透 Liquid Glass、来通知时下雪",
+ "description": "通知显示在灵动岛：图标、名称、标题和正文，点击打开通知；通透 Liquid Glass、岛内下雪、Siri 玻璃球光晕",
  "prefs": [
   {
    "key": "nativeBig",
@@ -95,6 +95,45 @@
    "min": 0,
    "max": 80,
    "step": 5
+  },
+  {
+   "key": "siriOrb",
+   "title": "Siri 玻璃球光晕（独立开关）",
+   "kind": "switch",
+   "default": false
+  },
+  {
+   "key": "orbGlow",
+   "title": "玻璃球辉光范围（%）",
+   "kind": "slider",
+   "default": 55,
+   "min": 0,
+   "max": 100,
+   "step": 5
+  },
+  {
+   "key": "snow",
+   "title": "下雪总开关（只在灵动岛内）",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "snowRate",
+   "title": "雪花密集程度（片）",
+   "kind": "slider",
+   "default": 22,
+   "min": 6,
+   "max": 60,
+   "step": 2
+  },
+  {
+   "key": "snowSpeed",
+   "title": "雪花下落速度（pt/s）",
+   "kind": "slider",
+   "default": 46,
+   "min": 16,
+   "max": 120,
+   "step": 2
   },
   {
    "kind": "note",

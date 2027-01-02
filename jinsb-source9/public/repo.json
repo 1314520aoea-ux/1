@@ -28,12 +28,12 @@
   {
    "id": "com.yangjiii.island",
    "name": "灵动岛通知",
-   "version": "1.14",
+   "version": "1.15",
    "author": "YangJiiii（汉化修复：自殺劝阻接线员 https://t.me/Cc_12578）",
-   "description": "通知显示在灵动岛：图标、名称、标题和正文，点击打开通知；通透 Liquid Glass、来通知时下雪",
+   "description": "通知显示在灵动岛：图标、名称、标题和正文，点击打开通知；通透 Liquid Glass、岛内下雪、Siri 玻璃球光晕",
    "section": "System",
-   "file": "packages/com.yangjiii.island-1.14.json",
-   "sha256": "7ca2043ae467077b28cb00ce37078cac4d4ca4a06c7cc2363c3e68c278304219",
+   "file": "packages/com.yangjiii.island-1.15.json",
+   "sha256": "5fb347637897b0632cab272af177adb3db287ed1c75928d8db13e20c727fb9d5",
    "icon": "icons/com.yangjiii.island.png"
   },
   {

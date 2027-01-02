@@ -74,7 +74,22 @@
 //      transform.rotation.z 的 basic animation，之后全部由 render server 按 120Hz 自己插值，脚本零开销。
 //      雪花是六分支的细线（不是圆点），尺寸 4.5-11pt、线宽 0.5-1.3、透明度 0.3-0.9、下落 5-10 秒，逐片随机，
 //      所以看着有远近和大小；粒子一个个错开生成（不是一次堆 20 个），落下来的节奏才不齐。
-const VERSION = "1.14";
+// 1.15（1.14 真机视频 + 参考图：雪要像图里那样，只在灵动岛里；收起还留一点黑；要 Siri 玻璃球样式）：
+//   1) 雪花整块重做：1.14 是六角星细线、从屏幕顶一路落到岛顶、铺满整屏宽度。参考图里是「灵动岛胶囊里面」的
+//      白色小圆点，大小 1.1-4.6pt 混杂、带一点点柔光、密集铺满胶囊。现在改成 CAShapeLayer 圆点 + shadow 柔光；
+//      宿主窗口里加一个同形状的 CAShapeLayer 当 mask（半径跟玻璃一致），雪被裁在胶囊内，绝不外溢；
+//      下落终点改成胶囊底部（约 26% 的片会停在底部，看着是"积雪"），不再是屏幕底。
+//   2) 密度与速度都独立可调：snowRate（6-60 片，默认 22）+ snowSpeed（16-120 pt/s，默认 46）。
+//      snowSpeed 越小越"飘"，越大越"砸"；每片再乘一个 0.72-1.34 的随机系数，落下来才不会像一条传送带。
+//      另外每 0.30 秒补一点新雪，胶囊里一直有雪在飘，不是铺一次就静止。
+//   3) 收起残留黑：1.14 是 0.46 秒后一次性还原，可系统收起是两段动画（412x96 -> 125x37 -> idle），
+//      总时长约 0.6 秒，尾巴上那段 still 是黑胶囊。改成 glassFollow()：每 0.08 秒读一次容器 bounds 跟着缩
+//      （圆角同步收到 min(r, h/2)），等到胶囊回到 idle 尺寸或 0.8 秒上限才还原。
+//   4) Siri 玻璃球（siriOrb，默认关，独立开关）：在灵动岛窗口「下面」放一个整窗透明窗口（level = Aperture - 1），
+//      里面铺 22 层同心圆环（白 -> 青 -> 紫，每层都极淡，叠起来中心约 0.68），各层带不同相位的呼吸。
+//      因为这层在胶囊底下，中心被胶囊盖住，光只从胶囊边缘往外溢 —— 就是「从灵动岛周围开始渐变」。
+//      另配 orbGlow（0-100%，默认 55）控制外扩半径。全部是 CA 层，脚本不逐帧。
+const VERSION = "1.15";
 
 const NATIVE_ID = "com.yangjiii.island.native";
 const CLIENT_ID = "com.yangjiii.island";
@@ -125,7 +140,7 @@ function app() { return Q(K("UIApplication"), "sharedApplication"); }
 // ---------------------------------------------------------------- settings
 const DEF = { nativeBig: true, hold: 4, natTitle: 14, natBody: 13, natIcon: 20, natIconBig: 30,
               natTitleColor: "", natBodyColor: "", natNameColor: "", nowText: "now", test: false, adaptText: true, glassBg: true,
-              glassShade: 35, snow: true, snowRate: 18 };
+              glassShade: 35, snow: true, snowRate: 22, snowSpeed: 46, siriOrb: false, orbGlow: 55 };
 const cfg = {};
 function P(k) { const v = pref(k); return v === undefined || v === null ? DEF[k] : v; }
 function num(k, lo, hi) { const v = Number(P(k)); return Math.max(lo, Math.min(hi, isFinite(v) ? v : DEF[k])); }
@@ -155,10 +170,14 @@ function loadSettings() {
     cfg.glass = P("glassBg") !== false;
     cfg.shade = num("glassShade", 0, 80) / 100;         // 底色层浓度（0 = 不要底色，纯玻璃）
     cfg.snow = P("snow") !== false;
-    cfg.snowN = num("snowRate", 6, 40);
+    cfg.snowN = num("snowRate", 6, 60);
+    cfg.snowV = num("snowSpeed", 16, 120);              // pt/s：越小越"飘"，越大越"砸"
+    cfg.orb = P("siriOrb") === true;                    // Siri 玻璃球样式（独立开关）
+    cfg.orbGlow = num("orbGlow", 0, 100) / 100;
     cfg.nowText = String(P("nowText") || "").trim() || DEF.nowText;
     say(`设置:${cfg.big ? " 展开为大号," : ""} 文字自适应 ${cfg.adapt ? "开" : "关"}, 玻璃背景 ${cfg.glass ? "开" : "关"}${cfg.glass ? `(底色 ${f0(cfg.shade * 100)}%)` : ""}, ` +
-        `雪花 ${cfg.snow ? "开 " + cfg.snowN + " 片/秒" : "关"}, 显示 ${cfg.hold} 秒, 标题 ${cfg.titleSz}, 正文 ${cfg.bodySz}, ` +
+        `玻璃球 ${cfg.orb ? "开(辉光 " + f0(cfg.orbGlow * 100) + "%)" : "关"}, ` +
+        `雪花 ${cfg.snow ? "开 " + cfg.snowN + " 片, " + f0(cfg.snowV) + "pt/s" : "关"}, 显示 ${cfg.hold} 秒, 标题 ${cfg.titleSz}, 正文 ${cfg.bodySz}, ` +
         `图标 ${cfg.szS} / ${cfg.szB}, 名称颜色 ${cfg.nameC ? "固定" : "取图标主色"}`);
 }
 const scale = device.scale || 3;
@@ -471,6 +490,7 @@ function natAlertOff(why) {
 function nativeHide(why) {
     const a = nat.assert, el = nat.el;
     snowStop(why);                         // 1.14：雪花随通知结束而停
+    orbHide(why);                          // 1.15：玻璃球光晕一起收
     natBadgeDrop();                        // 角标是插件加的，不能留在系统的 leading 视图上
     natAlertOff(why);
     nat.assert = nat.owner = nat.bid = nat.host = null;
@@ -935,7 +955,10 @@ function glassRestore() {
 // 1.14：元素收起时系统还要放 0.4 秒左右的收起动画（412x96 -> 125x37 -> idle）。这一段如果立刻还原底色，
 // 动画里的就是那块纯黑胶囊（用户看到的「收回去的一瞬间又变黑」）。所以收起时先只把玻璃与底色层跟着缩到新
 // bounds（圆角收到 min(r, h/2)），等动画结束再真正还原。期间又来新通知（gen 变了）就不还原，直接接着用。
-const COLLAPSE_S = 0.46;
+// 1.15：0.46 秒不够 —— 真机 1.14 视频里收尾还留一点点黑（系统是两段动画：412x96 -> 125x37 -> idle，
+// 整个过程约 0.6 秒）。改成每 0.08 秒跟着容器 bounds 缩一次（两段都跟得上），一直跟到胶囊回到 idle 尺寸
+// 或超时才还原。
+const COLLAPSE_S = 0.8;
 function glassShrink(v, b) {
     if (!v) return;
     const h = b[3] > 1 ? b[3] : 0;
@@ -946,6 +969,43 @@ function glassShrink(v, b) {
         if (glassState.style === 1) applyGlassEdge(v, r); else Q(Q(v, "layer"), "setBorderWidth:", 0);
     } catch (e) {}
 }
+function glassFollow(gen, t0, n) {
+    if (gen !== nat.gen) return;                      // 期间来了新通知：玻璃留给它用
+    if (!findIsland()) { glassRestore(); return; }
+    const b = Q(islandView, "bounds") || [0, 0, 0, 0];
+    glassShrink(glassState.applied, b);
+    glassShrink(glassState.scrim, b);
+    const idle = b[3] > 0 && b[3] < 44;               // 收到 idle 胶囊尺寸了
+    // 用「跟了几帧」判断结束（0.08 秒一帧），不看墙钟：after 的抖动不会让它提前或永远不走
+    if ((idle && n >= 2) || n >= 8) {
+        glassFadeOut();                                // 先淡出再还原：避免"透明玻璃 -> 黑胶囊"的硬切
+        after(0.22, () => {
+            if (gen !== nat.gen) return;
+            glassRestore();
+            say(`玻璃: 收起动画结束（跟随 ${f0((n + 1) * 80)} ms，胶囊 ${f0(b[2])}x${f0(b[3])}），底色已还原`);
+        });
+        return;
+    }
+    after(0.08, () => glassFollow(gen, t0, n + 1));
+}
+// 收起末尾：玻璃与底色层 0.2 秒淡出（CA 负责），随后才真正 removeFromSuperview / 还原底色
+function glassFadeOut() {
+    try {
+        const A = K("CABasicAnimation");
+        if (!A) return;
+        for (const v of [glassState.applied, glassState.scrim]) {
+            if (!v) continue;
+            const fade = Q(A, "animationWithKeyPath:", "opacity");
+            if (!fade) continue;
+            Q(fade, "setFromValue:", 1);
+            Q(fade, "setToValue:", 0);
+            Q(fade, "setDuration:", 0.2);
+            Q(fade, "setRemovedOnCompletion:", false);
+            Q(fade, "setFillMode:", "forwards");
+            Q(Q(v, "layer"), "addAnimation:forKey:", fade, "collapseFade");
+        }
+    } catch (e) {}
+}
 function glassCollapse(gen) {
     if (!cfg.glass || !glassState.applied) { glassRestore(); return; }
     if (!findIsland()) { glassRestore(); return; }
@@ -953,73 +1013,89 @@ function glassCollapse(gen) {
     glassShrink(glassState.applied, b);
     glassShrink(glassState.scrim, b);
     glassState.restoreAt = now();
-    say(`玻璃: 收起动画中保持玻璃 ${f0(b[2])}x${f0(b[3])}，${f1(COLLAPSE_S)} 秒后还原底色`);
-    after(COLLAPSE_S, () => {
-        if (gen !== nat.gen) return;                 // 期间来了新通知：玻璃留给它用
-        glassRestore();
-        say("玻璃: 收起动画结束，底色已还原");
-    });
+    say(`玻璃: 收起动画中保持玻璃 ${f0(b[2])}x${f0(b[3])}，跟着胶囊缩小（最多 ${f1(COLLAPSE_S)} 秒）`);
+    glassFollow(gen, now(), 0);
 }
 
-// ---------------------------------------------------------------- 雪花（1.14）
-// 关键：每一片只发几条消息（建 layer、给 path、加 CA 动画），之后全部由 render server 按屏幕刷新率自己插值。
-// 脚本的每条消息都要过一趟 SpringBoard 主线程（约 1 ms），所以这里一帧都不改坐标 —— 逐帧 setPosition 会把
-// 灵动岛的展开动画直接拖卡。下落轨迹用 CAKeyframeAnimation 的 4 个点（带横向摆动），自转用
-// transform.rotation.z 的 basic animation，都无限循环。
-const snowState = { win: null, view: null, gen: 0, layers: [], paths: null, batchAt: 0 };
+// ---------------------------------------------------------------- 雪花（1.15 重做）
+// 参考图（用户 1.15 给的两张）：灵动岛胶囊里面在下雪 —— 白色小圆点，大小混杂（1.2-4.6pt），带一点点柔光，
+// 密集铺满整条胶囊，落在底部的就停住。没有六角星、没有分支、雪不出胶囊边界。
+//
+// 关键约束（来自 jinsb/Script.m 与 TweakRT.m）：脚本跑在独立串行队列 rl.tweak，每条发给 SpringBoard 的消息都要过
+// 一次主线程（约 1ms）。所以这里一帧都不改坐标：每片只发几条消息（建 layer、给 path、加 CA 动画），之后全部由
+// render server 按屏幕刷新率自己插值。轨迹用 CAKeyframeAnimation(position) 4 点折线，自转/闪烁用 basic animation。
+//
+// 1.15 结构：
+//   snowHost()      一个不吃触摸的 UIWindow（level = Aperture + 1），整窗透明
+//   snowMask()      同窗口里一个 CAShapeLayer 当 mask —— 胶囊形状（半径跟玻璃一致），雪被裁在灵动岛里
+//   snowStart(g)    按 islandR（展开 412x96 / idle 125x37，都会重新量）铺雪，全部在胶囊内部
+const snowState = { win: null, view: null, mask: null, gen: 0, layers: [], paths: null, rect: null, timer: 0, seq: null };
 
 function snowColor(a) { return Q(white(), "colorWithAlphaComponent:", a); }
-// 以 (size/2, size/2) 为中心：0 = 小圆点（远处的雪），1 = 三条直径（六角星），2 = 六条半径（大雪花）
-function snowPath(shape, size) {
-    const key = shape + ":" + f1(size);
-    if (snowState.paths && snowState.paths[key]) return snowState.paths[key];
+// 一颗雪：白色小圆点 + shadow 做柔光（参考图里就是这种"亮一点、边缘糊一点"的点）。
+// iOS 的 CAGradientLayer 只有线性渐变，径向渐变在 iOS 上不可用，所以不用渐变层；
+// CAShapeLayer + shadowColor/shadowRadius 一次建成，模糊由 render server 缓存，后面零开销。
+const snowPaths = {};
+function snowPath(size) {
+    const key = f1(size);
+    if (snowPaths[key]) return snowPaths[key];
     const P = K("UIBezierPath");
     if (!P) return null;
-    const c = size / 2;
-    let bp = null;
-    if (shape === 0) {
-        bp = Q(P, "bezierPathWithOvalInRect:", [c - size * 0.26, c - size * 0.26, size * 0.52, size * 0.52]);
-    } else {
-        bp = Q(P, "bezierPath");
-        if (!bp) return null;
-        const r = c * 0.94, arms = shape === 1 ? 3 : 6;
-        for (let i = 0; i < arms; i++) {
-            const a = (Math.PI * 2 * i) / arms - Math.PI / 2;
-            Q(bp, "moveToPoint:", [c, c]);
-            Q(bp, "addLineToPoint:", [c + Math.cos(a) * r, c + Math.sin(a) * r]);
-        }
-    }
+    const bp = Q(P, "bezierPathWithOvalInRect:", [0, 0, size, size]);
     if (!bp) return null;
-    if (!snowState.paths) snowState.paths = {};
-    snowState.paths[key] = bp;
-    return bp;
+    snowPaths[key] = Q(bp, "CGPath");
+    return snowPaths[key];
 }
-function snowLayer(shape, size, alpha) {
+function snowDot(size, alpha) {
     const L = K("CAShapeLayer");
     if (!L) return null;
     const l = M(M(L, "alloc"), "init");
     if (!l) return null;
-    const bp = snowPath(shape, size);
-    if (!bp) return null;
-    const path = Q(bp, "CGPath");
+    const path = snowPath(size);
+    if (!path) return null;
+    const core = Q(snowColor(0.94), "CGColor");
     Q(l, "setBounds:", [0, 0, size, size]);
     Q(l, "setAnchorPoint:", [0.5, 0.5]);
     Q(l, "setPath:", path);
+    Q(l, "setFillColor:", core);
+    Q(l, "setStrokeColor:", null);
     Q(l, "setContentsScale:", scale);
     Q(l, "setOpacity:", alpha);
-    if (shape === 0) {
-        Q(l, "setFillColor:", Q(snowColor(1), "CGColor"));
-        Q(l, "setStrokeColor:", null);
-    } else {
-        Q(l, "setFillColor:", null);
-        Q(l, "setStrokeColor:", Q(snowColor(1), "CGColor"));
-        Q(l, "setLineWidth:", Math.max(0.5, size * 0.085));
-        Q(l, "setLineCap:", "round");
-        Q(l, "setLineJoin:", "round");
-    }
+    // 柔光：半径约等于自身直径，亮度跟着尺寸走（大的更亮）
+    Q(l, "setShadowColor:", core);
+    Q(l, "setShadowOpacity:", Math.min(0.9, 0.42 + size * 0.10));
+    Q(l, "setShadowRadius:", size * 0.75);
+    Q(l, "setShadowOffset:", [0, 0]);
     return l;
 }
-// 下落：4 个点的折线（带横向摆动），halt 为真时落到头就停住不动（积雪）
+// 一片雪：随机大小/亮度/横向起点。halt 为真时落到胶囊底部就停住（积雪），否则到点循环重来。
+function snowOne(host, box, halt, speed) {
+    const rnd = Math.random;
+    const big = rnd() < 0.22;
+    const size = big ? 2.9 + rnd() * 1.7 : 1.15 + rnd() * 1.85;   // 1.15-4.6pt：远处是细碎的点，近处稍大
+    const alpha = (big ? 0.62 : 0.34) + rnd() * 0.34;
+    const l = snowDot(size, Math.min(0.98, alpha));
+    if (!l) return null;
+    const x0 = box.x + rnd() * box.w;
+    const y0 = box.y - size - rnd() * 10;
+    const drift = (rnd() - 0.5) * Math.max(6, box.w * 0.10);
+    const sway = (rnd() - 0.5) * Math.max(3, box.w * 0.05);
+    const yEnd = halt ? box.y + box.h - size * 0.5 : box.y + box.h + 2;   // 非积雪的落到胶囊底就够：下面的被遮罩裁掉，不画
+    const dist = Math.max(10, yEnd - y0);
+    const v = speed * (0.72 + rnd() * 0.62);                       // 每片速度略有差别，落下来的节奏才不齐
+    const dur = Math.max(0.6, dist / v);
+    const pts = [
+        [x0, y0],
+        [x0 + drift * 0.35 + sway, y0 + dist * 0.36],
+        [x0 + drift * 0.74 + sway * 0.55, y0 + dist * 0.70],
+        [x0 + drift, yEnd],
+    ];
+    if (!snowFall(l, pts, dur, (rnd() < 0.5 ? 1 : -1) * (10 + rnd() * 26), halt)) return null;
+    Q(Q(host, "layer"), "addSublayer:", l);
+    snowState.layers.push(l);
+    return l;
+}
+// 下落：4 点折线（带横向摆动）；halt 时不重复、停在末端（积雪），否则无限循环
 function snowFall(l, pts, dur, spin, halt) {
     const A = K("CABasicAnimation"), KF = K("CAKeyframeAnimation"), NSV = K("NSValue"), TF = K("CAMediaTimingFunction");
     if (!KF || !NSV) return false;
@@ -1035,12 +1111,13 @@ function snowFall(l, pts, dur, spin, halt) {
     if (halt) { Q(kf, "setRemovedOnCompletion:", false); Q(kf, "setFillMode:", "forwards"); }
     else Q(kf, "setRepeatCount:", 1e9);
     Q(l, "addAnimation:forKey:", kf, "fall");
+    // 极轻微的旋转：圆点本身看不出来，但能让那点柔光有"飘"的感觉；大片的转得多一点
     if (spin && A) {
         const rot = Q(A, "animationWithKeyPath:", "transform.rotation.z");
         if (rot) {
             Q(rot, "setFromValue:", 0);
-            Q(rot, "setToValue:", spin);
-            Q(rot, "setDuration:", Math.max(1.6, dur * 0.45));
+            Q(rot, "setToValue:", spin / 57.3);
+            Q(rot, "setDuration:", Math.max(1.2, dur * 0.5));
             if (TF) Q(rot, "setTimingFunction:", Q(TF, "functionWithName:", "linear"));
             if (halt) { Q(rot, "setRemovedOnCompletion:", false); Q(rot, "setFillMode:", "forwards"); }
             else Q(rot, "setRepeatCount:", 1e9);
@@ -1059,18 +1136,16 @@ function snowScene() {
     } catch (e) {}
     return scene;
 }
-// 雪花层的宿主窗口：盖在灵动岛上面（level 取 Aperture 窗口 + 1），不吃触摸
+// 雪花层的宿主窗口：盖在灵动岛上面（level 取 Aperture 窗口 + 1），不吃触摸，整窗透明
 function snowHost() {
     if (snowState.view) {
         try { if (Q(snowState.view, "window")) return snowState.view; } catch (e) {}
-        snowState.view = null; snowState.win = null;
+        snowState.view = null; snowState.win = null; snowState.mask = null;
     }
     const scene = snowScene();
     if (!scene) { say("雪花: 没有 windowScene，跳过"); return null; }
     const W = K("UIWindow"), VC = K("UIViewController");
     if (!W || !VC) return null;
-    // 层级紧贴灵动岛窗口之上（读到了就用它 +1，读不到退回 1000 这一档）。雪是透明的、也不吃触摸，
-    // 所以盖在状态栏/灵动岛上面不会挡住任何操作。
     let lvl = null;
     try {
         for (const w of list(Q(app(), "windows"))) {
@@ -1101,67 +1176,80 @@ function snowHost() {
     say(`雪花: 窗口已建 ${f0(b[2])}x${f0(b[3])} 层级 ${f0(useLvl)}`);
     return v;
 }
-// 一片雪花：随机形状、大小、透明度、落点、耗时
-function snowOne(host, islandTop, W, H, halt) {
-    const rnd = Math.random;
-    const big = rnd() < 0.42;
-    const shape = big ? 1 + (rnd() < 0.5 ? 1 : 0) : 0;
-    const size = big ? 8 + rnd() * 6.5 : 3.4 + rnd() * 2.6;
-    const alpha = (big ? 0.55 : 0.32) + rnd() * 0.34;
-    const l = snowLayer(shape, size, Math.min(0.95, alpha));
-    if (!l) return null;
-    const x0 = rnd() * W;
-    const y0 = -size - rnd() * 40;                 // 从屏幕上方一点点进来
-    const drift = (rnd() - 0.5) * 44;              // 整体横向漂移
-    const sway = (rnd() - 0.5) * 26;               // 中途摆动
-    const yEnd = halt ? islandTop + size * 0.35 : H + size + 10;
-    const dist = Math.max(40, yEnd - y0);
-    const speed = 92 + rnd() * 66;                 // pt/s：大片的雪慢一点，看着更近
-    const dur = Math.max(2.2, dist / speed);
-    const pts = [
-        [x0, y0],
-        [x0 + drift * 0.32 + sway, y0 + dist * 0.34],
-        [x0 + drift * 0.70 + sway * 0.6, y0 + dist * 0.68],
-        [x0 + drift, yEnd],
-    ];
-    if (!snowFall(l, pts, dur, (rnd() < 0.55 ? 1 : -1) * (2 + rnd() * 2), halt)) return null;
-    Q(Q(host, "layer"), "addSublayer:", l);
-    snowState.layers.push(l);
-    return l;
-}
-// 分批生成：一次 6 片（每片约 10 条消息），批间留 0.06 秒，灵动岛展开动画期间不会卡
-function snowBatch(g, host, top, W, H, t0, left, haltN) {
-    if (g !== nat.gen) return;
-    const n = Math.min(6, left);
-    for (let i = 0; i < n; i++) {
-        const halt = haltN > 0 && Math.random() < 0.34;
-        if (halt) haltN--;
-        snowOne(host, top, W, H, halt);
+// 胶囊遮罩：把雪裁在灵动岛这一块（1.15 起雪只出现在灵动岛内，不再铺满屏幕）
+function snowMaskUpdate(host, box) {
+    const C = K("CAShapeLayer"), P = K("UIBezierPath");
+    if (!C || !P) return;
+    const rb = [box.x, box.y, box.w, box.h];
+    const r = Math.min(box.h / 2, Math.max(6, box.h / 2));
+    let m = snowState.mask;
+    if (!m) {
+        m = M(M(C, "alloc"), "init");
+        if (!m) return;
+        Q(m, "setFillColor:", Q(white(), "CGColor"));
+        Q(Q(host, "layer"), "setMask:", m);
+        snowState.mask = m;
     }
-    if (left > n) after(0.06, () => snowBatch(g, host, top, W, H, t0, left - n, haltN));
-    else say(`雪花: ${snowState.layers.length} 片（${f1(now() - t0)} 秒建完，之后交给系统动画）`);
+    const bp = Q(P, "bezierPathWithRoundedRect:cornerRadius:", rb, r);
+    if (bp) Q(m, "setPath:", Q(bp, "CGPath"));
+    Q(m, "setFrame:", Q(Q(host, "layer"), "bounds") || [0, 0, rb[2], rb[3]]);
+}
+// 一块可以下雪的区域（就是灵动岛自己的矩形；读不到就按 iPhone 常规位置兜底）
+function snowBox() {
+    islandRect();
+    const r = islandR;
+    const W = device.width || 440;
+    if (Array.isArray(r) && r[2] > 40 && r[3] > 18) return { x: r[0], y: r[1], w: r[2], h: r[3], idle: r[3] < 44 };
+    return { x: W / 2 - 62, y: 11, w: 124, h: 37, idle: true };
+}
+// 一片片错开生成：每批 5 片，批间 0.05 秒（每片约 8 条消息，展开动画期间不会卡）
+function snowBatch(g, host, box, left, speed, t0) {
+    if (g !== snowState.gen) return;
+    const n = Math.min(5, left);
+    for (let i = 0; i < n; i++) snowOne(host, box, Math.random() < 0.26, speed);
+    if (left > n) after(0.05, () => snowBatch(g, host, box, left - n, speed, t0));
+    else say(`雪花: ${snowState.layers.length} 片落在灵动岛内（${f1(now() - t0)} 秒建完，之后交给系统动画）`);
+}
+// 持续补雪：胶囊里一直有雪在飘（不是一次性铺满就没了）。每 0.30 秒补 1-2 片，
+// 数量按 snowRate 算出来，老的落到底自然停住，被遮罩裁掉，不占显示。
+function snowTick(g, host, box, perTick, speed) {
+    if (g !== snowState.gen || !nat.assert) return;
+    // 灵动岛尺寸变了（展开 <-> compact）：重新量一次遮罩与活动区域
+    const b2 = snowBox();
+    if (b2.x !== box.x || b2.y !== box.y || b2.w !== box.w || b2.h !== box.h) {
+        box = b2;
+        snowMaskUpdate(host, box);
+        say(`雪花: 灵动岛变了 ${f0(box.w)}x${f0(box.h)}，雪区域跟着调整`);
+    }
+    const n = perTick + (Math.random() < (perTick % 1) ? 1 : 0);
+    for (let i = 0; i < n; i++) snowOne(host, box, Math.random() < 0.24, speed);
+    // 太老的层清掉（只留活着的），避免越积越多
+    if (snowState.layers.length > 160) {
+        const drop = snowState.layers.splice(0, snowState.layers.length - 160);
+        for (const l of drop) { try { Q(l, "removeFromSuperlayer"); } catch (e) {} }
+    }
+    snowState.timer = 0;
+    after(0.30, () => snowTick(g, host, box, perTick, speed));
 }
 function snowStart(g) {
     if (!cfg.snow) return;
     if (!nat.assert) return;
     if (snowState.gen === g && snowState.layers.length) return;   // 这一条通知已经在下雪了
-    islandRect();
-    const r = islandR;
-    const W = (r && r[2] > 0 ? 0 : 0) + (device.width || 440), H = device.height || 956;
-    // 灵动岛顶部：拿得到就用它，拿不到按 iPhone 的常规位置（水平居中、顶部 11pt）
-    let top = 11, ix0 = W / 2 - 62, ix1 = W / 2 + 62;
-    if (Array.isArray(r) && r[2] > 40 && r[3] > 20) {
-        ix0 = r[0]; ix1 = r[0] + r[2];
-        top = Math.max(4, r[1]);
-    }
+    const box = snowBox();
     const host = snowHost();
     if (!host) return;
     Q(host, "setAlpha:", 1);
     try { if (snowState.win) Q(snowState.win, "setHidden:", false); } catch (e) {}
+    snowMaskUpdate(host, box);
     snowState.gen = g;
-    const total = cfg.snowN;
-    say(`雪花: 开始 ${total} 片（灵动岛顶部 y=${f0(top)}，水平 ${f0(ix0)}-${f0(ix1)}）`);
-    snowBatch(g, host, top, W, H, now(), total, Math.max(2, Math.round(total * 0.3)));
+    snowState.rect = box;
+    const total = cfg.snowN;                                        // 初铺的片数
+    const speed = cfg.snowV;                                        // pt/s
+    say(`雪花: 开始 ${total} 片，落在灵动岛内 ${f0(box.w)}x${f0(box.h)}（顶部 y=${f0(box.y)}，速度 ${f0(speed)}pt/s）`);
+    snowBatch(g, host, box, total, speed, now());
+    // 之后持续补：snowRate 片/秒 -> 每 0.3 秒 perTick 片
+    const perTick = Math.max(0.4, total / 6);
+    after(0.28, () => snowTick(g, host, box, perTick, speed));
 }
 function snowStop(why) {
     const st = snowState;
@@ -1170,27 +1258,200 @@ function snowStop(why) {
     st.layers = [];
     st.gen = 0;
     st.paths = null;
+    st.rect = null;
     if (!ls.length) { try { if (st.win) Q(st.win, "setHidden:", true); } catch (e) {} return; }
     say(`雪花: 停止（${why}，${ls.length} 片淡出）`);
-    // 淡出用 CA 动画（0.4 秒），DOM 那边自己在屏幕上跑完，脚本不等
     try {
         const A = K("CABasicAnimation"), v = st.view;
         const fade = A ? Q(A, "animationWithKeyPath:", "opacity") : null;
         if (fade) {
             Q(fade, "setFromValue:", 1);
             Q(fade, "setToValue:", 0);
-            Q(fade, "setDuration:", 0.4);
+            Q(fade, "setDuration:", 0.35);
             Q(fade, "setRemovedOnCompletion:", false);
             Q(fade, "setFillMode:", "forwards");
             Q(Q(v, "layer"), "addAnimation:forKey:", fade, "fade");
         }
     } catch (e) {}
-    after(0.5, () => {
+    after(0.45, () => {
         if (snowState.layers.length) return;                    // 期间又开了新的一场
         for (const l of ls) { try { Q(l, "removeFromSuperlayer"); } catch (e) {} }
         try { Q(snowState.view, "setAlpha:", 1); } catch (e) {}
         try { Q(Q(snowState.view, "layer"), "removeAnimationForKey:", "fade"); } catch (e) {}
         try { if (snowState.win) Q(snowState.win, "setHidden:", true); } catch (e) {}
+    });
+}
+
+// ---------------------------------------------------------------- Siri 玻璃球（1.15，独立开关 siriOrb）
+// 需求：通知效果要「Siri AI 玻璃球样式，从灵动岛周围就开始渐变」，跟玻璃背景分开一个开关，
+// 用来试「玻璃球通知」在灵动岛上是不是更合适。
+//
+// 做法：在灵动岛窗口「下面」放一个整窗透明的窗口（level = Aperture 的 level - 1），里面铺一组同心圆环
+// （CAGradientLayer 的径向渐变在旧 SDK 上 type 枚举不一致，直接用环叠更稳）：中心白 -> 青 -> 紫，外圈衰减到
+// 全透明。因为这一层在灵动岛窗口之下，胶囊本体把中心盖住，光就只能从胶囊边缘往外溢 —— 正好是「从灵动岛周围
+// 开始渐变」的观感。环的透明度各自带一点不同相位的呼吸，叠出来就是球面在流动。
+// 全部是一次性建好的 CA 层，脚本不发逐帧消息，零帧开销。
+const orbState = { win: null, view: null, ring: null, wrap: null, gen: 0, lvl: 0, key: "", rings: [] };
+
+// Siri 那套配色按半径插值：0 = 中心（近白），1 = 最外（紫，全透明）
+function orbColorAt(t, a) {
+    t = Math.max(0, Math.min(1, t));
+    let r, g, b;
+    if (t < 0.5) { const k = t / 0.5; r = 1 - 0.55 * k; g = 1 - 0.10 * k; b = 1.0; }        // 白 -> 青
+    else { const k = (t - 0.5) / 0.5; r = 0.45 + 0.29 * k; g = 0.90 - 0.48 * k; b = 1.0 - 0.02 * k; } // 青 -> 紫
+    return rgb(r, g, b, Math.max(0, a));
+}
+function orbBuild(host) {
+    const L = K("CALayer");
+    if (!L) return false;
+    const wrap = M(M(L, "alloc"), "init");
+    if (!wrap) return false;
+    Q(wrap, "setMasksToBounds:", false);
+    Q(Q(host, "layer"), "addSublayer:", wrap);
+    orbState.wrap = wrap;
+    const N = 22, rings = [];
+    for (let i = 0; i < N; i++) {
+        const t = i / (N - 1);                                  // 0 = 最内，1 = 最外
+        const l = M(M(L, "alloc"), "init");
+        if (!l) break;
+        Q(l, "setAnchorPoint:", [0.5, 0.5]);
+        Q(l, "setMasksToBounds:", true);
+        Q(l, "setOpacity:", 0);
+        Q(wrap, "addSublayer:", l);
+        rings.push({ l, t });
+    }
+    orbState.rings = rings;
+    say(`玻璃球: 光晕由 ${rings.length} 层同心环组成（白 -> 青 -> 紫）`);
+    return rings.length > 0;
+}
+// 胶囊尺寸变了就重铺：环的直径覆盖「胶囊 + 外扩一圈」
+function orbPlace(host) {
+    if (!host || !orbState.wrap) return;
+    const r = snowBox();
+    const pad = 18 + cfg.orbGlow * 54;                          // 外扩半径：辉光越大铺得越开
+    const w = r.w + pad * 2, h = r.h + pad * 2;
+    const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    const key = f0(w) + "x" + f0(h) + "@" + f0(cfg.orbGlow * 100);
+    if (orbState.key === key) return;
+    orbState.key = key;
+    orbState.span = w;
+    Q(orbState.wrap, "setBounds:", [0, 0, w, h]);
+    Q(orbState.wrap, "setPosition:", [cx, cy]);
+    const N = orbState.rings.length;
+    for (const it of orbState.rings) {
+        const t = it.t;
+        const d = w * (1 - 0.55 * t);                           // 最外 = 整宽，最内 ≈ 0.45 宽（被胶囊盖住）
+        const a = 0.052 * Math.pow(1 - t, 1.6);                 // 每层都很淡，22 层叠起来中心约 0.68
+        Q(it.l, "setBounds:", [0, 0, d, d]);
+        Q(it.l, "setPosition:", [w / 2, h / 2]);
+        Q(it.l, "setCornerRadius:", d / 2);
+        Q(it.l, "setOpacity:", (0.55 + cfg.orbGlow * 0.75));
+        Q(it.l, "setBackgroundColor:", Q(orbColorAt(t, a), "CGColor"));
+        // 每层呼吸相位错开：叠起来就是球面在缓缓流动（CA 自己跑，脚本不管）
+        try {
+            const A = K("CABasicAnimation"), TF = K("CAMediaTimingFunction");
+            if (A && Q(it.l, "animationForKey:", "pulse") === null) {
+                const p = Q(A, "animationWithKeyPath:", "opacity");
+                if (p) {
+                    Q(p, "setFromValue:", 0.55);
+                    Q(p, "setToValue:", 1.0);
+                            Q(p, "setDuration:", 2.2 + (N - Math.floor(t * N)) * 0.13);
+                        Q(p, "setAutoreverses:", true);
+                        Q(p, "setRepeatCount:", 1e9);
+                        Q(p, "setTimeOffset:", t * 2.4);
+                        if (TF) Q(p, "setTimingFunction:", Q(TF, "functionWithName:", "easeInEaseOut"));
+                        Q(it.l, "addAnimation:forKey:", p, "pulse");
+                    }
+            }
+        } catch (e) {}
+    }
+    say(`玻璃球: 光晕 ${f0(w)}x${f0(h)}，中心 ${f0(cx)},${f0(cy)}（胶囊 ${f0(r.w)}x${f0(r.h)}，外扩 ${f0(pad)}pt）`);
+}
+function orbApertureLevel() {
+    let lvl = null;
+    try {
+        for (const w of list(Q(app(), "windows"))) {
+            if (!/Aperture/i.test(cname(w) || "")) continue;
+            const l = Q(w, "windowLevel");
+            if (typeof l === "number" && (lvl === null || l > lvl)) lvl = l;
+        }
+    } catch (e) {}
+    return lvl === null ? 1000 : lvl;
+}
+function orbHost() {
+    if (orbState.view) {
+        try { if (Q(orbState.view, "window")) return orbState.view; } catch (e) {}
+        orbState.view = null; orbState.win = null; orbState.wrap = null; orbState.rings = []; orbState.key = "";
+    }
+    const scene = snowScene();
+    if (!scene) { say("玻璃球: 没有 windowScene，跳过"); return null; }
+    const W = K("UIWindow"), VC = K("UIViewController");
+    if (!W || !VC) return null;
+    const useLvl = orbApertureLevel() - 1;                      // 贴在灵动岛窗口下面：光从胶囊边缘往外溢
+    let win = null;
+    try { win = M(alloc("UIWindow"), "initWithWindowScene:", scene); } catch (e) {}
+    if (!win) { say("玻璃球: 建窗口失败"); return null; }
+    Q(win, "setWindowLevel:", useLvl);
+    Q(win, "setOpaque:", false);
+    Q(win, "setBackgroundColor:", Q(K("UIColor"), "clearColor"));
+    Q(win, "setUserInteractionEnabled:", false);
+    const vc = M(alloc("UIViewController"), "init");
+    if (vc) Q(win, "setRootViewController:", vc);
+    const v = vc ? Q(vc, "view") : null;
+    if (!v) { say("玻璃球: 没有视图"); return null; }
+    Q(v, "setBackgroundColor:", Q(K("UIColor"), "clearColor"));
+    const b = Q(Q(K("UIScreen"), "mainScreen"), "bounds") || [0, 0, device.width || 440, device.height || 956];
+    Q(v, "setFrame:", b);
+    Q(Q(v, "layer"), "setMasksToBounds:", false);
+    Q(win, "setHidden:", false);
+    orbState.win = win;
+    orbState.view = v;
+    orbState.lvl = useLvl;
+    say(`玻璃球: 窗口已建 ${f0(b[2])}x${f0(b[3])} 层级 ${f0(useLvl)}（在灵动岛之下，光从胶囊边缘外溢）`);
+    orbBuild(v);
+    return v;
+}
+function orbShow(g) {
+    if (!cfg.orb) return;
+    if (!nat.assert) return;
+    const host = orbHost();
+    if (!host) return;
+    try { if (orbState.win) Q(orbState.win, "setHidden:", false); } catch (e) {}
+    Q(host, "setAlpha:", 1);
+    orbState.gen = g;
+    orbState.key = "";                                          // 强制按当前胶囊重铺
+    orbPlace(host);
+}
+// 每 0.4 秒跟着胶囊走（展开 <-> compact 时光晕重铺）
+function orbTick(g) {
+    if (!cfg.orb || orbState.gen !== g) return;
+    if (!orbState.view) return;
+    orbPlace(orbState.view);
+}
+function orbHide(why) {
+    const st = orbState;
+    if (!st.view) return;
+    const v = st.view;
+    try {
+        const A = K("CABasicAnimation");
+        const fade = A ? Q(A, "animationWithKeyPath:", "opacity") : null;
+        if (fade) {
+            Q(fade, "setFromValue:", 1);
+            Q(fade, "setToValue:", 0);
+            Q(fade, "setDuration:", 0.3);
+            Q(fade, "setRemovedOnCompletion:", false);
+            Q(fade, "setFillMode:", "forwards");
+            Q(Q(v, "layer"), "addAnimation:forKey:", fade, "fade");
+        }
+    } catch (e) {}
+    st.gen = 0;
+    st.key = "";
+    say(`玻璃球: 收起（${why}）`);
+    after(0.42, () => {
+        if (orbState.gen) return;                               // 期间又开了新的
+        try { if (orbState.win) Q(orbState.win, "setHidden:", true); } catch (e) {}
+        try { Q(orbState.view, "setAlpha:", 1); } catch (e) {}
+        try { Q(Q(orbState.view, "layer"), "removeAnimationForKey:", "fade"); } catch (e) {}
     });
 }
 
@@ -1343,6 +1604,7 @@ function nativeWatch(g, n) {               // every 0.4 s while it is shown
     if (m >= 1) natLeadLayout(m, changed);
     if (cfg.adapt && n % 3 === 0) adaptColors(false);
     if (cfg.glass && m >= 1) applyGlass(g);   // 每 0.4 秒跟着容器 bounds 更新玻璃尺寸；清底只在有变化时发生
+    if (cfg.orb) orbTick(g);                  // 1.15：玻璃球光晕跟着胶囊尺寸重铺
     nat.lastMode = m;
     if (n < 160) after(0.4, () => nativeWatch(g, n + 1));
 }
@@ -1585,6 +1847,7 @@ function natPresent(icon, trailT, trailC, primT, secT, hold, own, bid, tag) {
     if (cfg.adapt) after(0.25, () => { if (g === nat.gen && nat.assert) adaptColors(true); });
     if (cfg.glass) after(0.15, () => { if (g === nat.gen && nat.assert) applyGlass(g); });
     if (cfg.snow) after(0.08, () => { if (g === nat.gen && nat.assert) snowStart(g); });
+    if (cfg.orb) after(0.06, () => { if (g === nat.gen && nat.assert) orbShow(g); });
     if (startBig) natAlertLarge(g, 0);
     after(hold, () => natHoldEnd(g, 0));
     return true;
