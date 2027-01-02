@@ -1,4 +1,4 @@
-// 120Hz 高刷 v1.0 —— jinsb 脚本插件（SpringBoard）
+// 120Hz 高刷 v1.1 —— jinsb 脚本插件（SpringBoard）
 //
 // 移植自 kolbicz/Cyanide 的 force120（CA_FORCE_120HZ），并加上实时帧率显示。
 //
@@ -15,9 +15,11 @@
 //    注意：这个显示链接自己会请求最高刷新率，所以开着帧率显示时屏幕会保持 120Hz，不看时关掉更省电。
 //
 // 所有 hook 的方法都在 SpringBoard 主线程上被调用（jinsb 脚本的限制：hook 只对主线程调用生效）。
+// 1.1：加诊断日志（设置范围后回读、CADisplay 的 heartbeatRate/refreshRate、最小帧时长），并尝试
+//   CADisplay overrideMinimumFrameDuration: 8333333；帧率变化时把 CADisplay 的值一起写进日志。
 // 日志关键字 "[120Hz]"。
 
-const VERSION = "1.0";
+const VERSION = "1.1";
 const TAG = "[120Hz]";
 const RATE = 120;
 const RANGE_120 = [120, 120, 120];
@@ -38,6 +40,36 @@ function num(v, d) { var n = Number(v); return isFinite(n) ? n : d; }
 
 var said = {};
 function once(key, msg) { if (said[key]) return; said[key] = true; say(msg); }
+function fmt(v) { try { return JSON.stringify(v); } catch (e) { return String(v); } }
+
+// CADisplay（QuartzCore）：当前面板的刷新率心跳、标称刷新率、硬件刷新率、最小帧时长（纳秒）
+function displayInfo() {
+    var out = {};
+    try {
+        var CADisplay = C("CADisplay");
+        var d = CADisplay ? CADisplay.mainDisplay() : null;
+        if (!d) { out.err = "no CADisplay"; return out; }
+        try { out.heartbeatRate = d.heartbeatRate(); } catch (e) { out.heartbeatRate = "err"; }
+        try { out.refreshRate = d.refreshRate(); } catch (e) { out.refreshRate = "err"; }
+        try { out.hardwareRefreshRate = d.hardwareRefreshRate(); } catch (e) { out.hardwareRefreshRate = "err"; }
+        try { out.minimumFrameDuration = d.minimumFrameDuration(); } catch (e) { out.minimumFrameDuration = "err"; }
+    } catch (e) { out.err = String(e); }
+    return out;
+}
+
+// 若最小帧时长比 120Hz（8.33 ms）长，试着覆盖成 8333333 ns（私有方法，失败就算了，只写日志）
+function tryUnlockFrameDuration() {
+    try {
+        var CADisplay = C("CADisplay");
+        var d = CADisplay ? CADisplay.mainDisplay() : null;
+        if (!d) return;
+        var cur = Number(d.minimumFrameDuration());
+        if (!(cur > 8500000) || cur > 40000000) { say("诊断: 最小帧时长 " + cur + " ns，无需覆盖"); return; }
+        d.overrideMinimumFrameDuration_(8333333);
+        var after = Number(d.minimumFrameDuration());
+        say("诊断: overrideMinimumFrameDuration: 8333333（原 " + cur + " ns，现在 " + after + " ns）");
+    } catch (e) { say("诊断: overrideMinimumFrameDuration 不可用 " + e); }
+}
 
 // ---------------------------------------------------------------- 设置
 var cfg = { apps: true, home: false, fps: true };
@@ -89,14 +121,14 @@ function rangeSetter(className, label) {
     try {
         if (hook(className, "setPreferredFrameRateRange:", function (self, orig, range) {
             if (!cfg.home) return orig(range);
-            once(label + ".range", "主屏幕 120Hz: " + className + " setPreferredFrameRateRange: 改为 120");
+            once(label + ".range", "主屏幕 120Hz: " + className + " setPreferredFrameRateRange: 改为 120（原 " + fmt(range) + "）");
             return orig(RANGE_120);
         })) n++;
     } catch (e) { say("hook " + className + " setPreferredFrameRateRange: " + e); }
     try {
         if (hook(className, "setPreferredFramesPerSecond:", function (self, orig, fps) {
             if (!cfg.home) return orig(fps);
-            once(label + ".fps", "主屏幕 120Hz: " + className + " setPreferredFramesPerSecond: 改为 120");
+            once(label + ".fps", "主屏幕 120Hz: " + className + " setPreferredFramesPerSecond: 改为 120（原 " + fps + "）");
             return orig(RATE);
         })) n++;
     } catch (e) { say("hook " + className + " setPreferredFramesPerSecond: " + e); }
@@ -124,14 +156,14 @@ function hookHome() {
         try {
             if (hook("CAAnimation", "setPreferredFrameRateRange:", function (self, orig, range) {
                 if (!cfg.home) return orig(range);
-                once("anim.range", "主屏幕 120Hz: CAAnimation setPreferredFrameRateRange: 改为 120");
+                once("anim.range", "主屏幕 120Hz: CAAnimation setPreferredFrameRateRange: 改为 120（原 " + fmt(range) + "）");
                 return orig(RANGE_120);
             })) n++;
         } catch (e) { say("hook CAAnimation setPreferredFrameRateRange: " + e); }
         try {
             if (hook("CAAnimation", "setPreferredFramesPerSecond:", function (self, orig, fps) {
                 if (!cfg.home) return orig(fps);
-                once("anim.fps", "主屏幕 120Hz: CAAnimation setPreferredFramesPerSecond: 改为 120");
+                once("anim.fps", "主屏幕 120Hz: CAAnimation setPreferredFramesPerSecond: 改为 120（原 " + fps + "）");
                 return orig(RATE);
             })) n++;
         } catch (e) { say("hook CAAnimation setPreferredFramesPerSecond: " + e); }
@@ -156,7 +188,7 @@ function hookHome() {
 }
 
 // ---------------------------------------------------------------- 实时帧率（左上角胶囊）
-var hud = { win: null, pill: null, label: null, link: null, target: null, timer: null, running: false, last: -1, polls: 0 };
+var hud = { win: null, pill: null, label: null, link: null, target: null, timer: null, running: false, last: -1, polls: 0, lastLog: 0 };
 
 function pickScene() {
     try {
@@ -217,10 +249,27 @@ function startHUD() {
         var target = NSObject.alloc().init();
         var link = CADisplayLink.displayLinkWithTarget_selector_(target, "self");
         if (!link) { say("帧率: CADisplayLink 创建失败"); return false; }
-        try { link.setPreferredFrameRateRange_(RANGE_120); } catch (e) {}
+        try { link.setPreferredFrameRateRange_(RANGE_120); } catch (e) { say("帧率: 设置范围失败 " + e); }
+        try { link.setPreferredFramesPerSecond_(RATE); } catch (e) { say("帧率: 设置首选帧率失败 " + e); }
         link.addToRunLoop_forMode_(NSRunLoop.mainRunLoop(), "kCFRunLoopCommonModes");
-        hud.target = target; hud.link = link; hud.last = -1;
+        hud.target = target; hud.link = link; hud.last = -1; hud.lastLog = 0;
         say("帧率: 已显示（左上角，每 " + FPS_POLL + " 秒刷新一次）");
+        // 诊断：回读显示链接与面板状态，确认范围真的设进去了、系统给到多少
+        try {
+            var got = null;
+            try { got = link.preferredFrameRateRange(); } catch (e1) { got = "err"; }
+            var cls = "?"; try { cls = String(link.call("class")); } catch (e2) {}
+            var mx = null; try { mx = link.maximumRefreshRate(); } catch (e3) {}
+            var pf = null; try { pf = link.preferredFramesPerSecond(); } catch (e4) {}
+            say("诊断: 显示链接 " + cls + " range=" + fmt(got) + " maxRefresh=" + mx + " prefFPS=" + pf);
+        } catch (e) { say("诊断: 读取显示链接状态失败 " + e); }
+        try { say("诊断: UIScreen.maximumFramesPerSecond=" + C("UIScreen").mainScreen().maximumFramesPerSecond()); } catch (e) {}
+        try {
+            var pi = C("NSProcessInfo").processInfo();
+            say("诊断: 低电量=" + pi.isLowPowerModeEnabled() + " 热状态=" + pi.thermalState());
+        } catch (e) {}
+        say("诊断: CADisplay " + fmt(displayInfo()));
+        tryUnlockFrameDuration();
         return true;
     } catch (e) {
         say("帧率: 创建失败 " + e);
@@ -244,6 +293,11 @@ function updateHUD() {
     if (v === hud.last) return;
     hud.last = v;
     try { hud.label.setText_(v + " FPS"); } catch (e) {}
+    var t = Date.now() / 1000;
+    if (t - hud.lastLog >= 3) {
+        hud.lastLog = t;
+        try { say("帧率: " + v + " FPS（CADisplay " + fmt(displayInfo()) + "）"); } catch (e) {}
+    }
 }
 
 function stopHUD() {
